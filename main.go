@@ -1237,6 +1237,8 @@ func (a *App) adminDeviceDecision(w http.ResponseWriter,r *http.Request) {
 	if !readJSON(w,r,&in){return}; mac:=normMAC(in.MAC); if mac=="" {fail(w,400,"MAC inválido");return}
 	a.st.mu.Lock(); acc:=a.st.S.Accounts[in.Username]
 	if acc==nil {a.st.mu.Unlock();fail(w,404,"conta não encontrada");return}
+	oldDevices:=append([]Device(nil),acc.Devices...)
+	oldLimit:=acc.DeviceLimit
 	found:=false
 	for i:=range acc.Devices {d:=&acc.Devices[i];if d.MAC!=mac||d.Status!="pending"{continue};found=true
 		if in.Approve {n:=0;for _,x:=range acc.Devices{if x.Status==""||x.Status=="approved"{n++}}
@@ -1249,7 +1251,13 @@ func (a *App) adminDeviceDecision(w http.ResponseWriter,r *http.Request) {
 		break
 	}
 	if !found {a.st.mu.Unlock();fail(w,404,"solicitação não encontrada");return}
-	if err:=a.st.save();err!=nil {a.st.mu.Unlock();fail(w,500,"Não foi possível salvar a decisão.");return}
+	if err:=a.st.save();err!=nil {
+		acc.Devices=oldDevices
+		acc.DeviceLimit=oldLimit
+		a.st.mu.Unlock()
+		fail(w,500,"Não foi possível salvar a decisão.")
+		return
+	}
 	a.st.mu.Unlock()
 	go a.reconcile()
 	writeJSON(w,200,map[string]bool{"ok":true})
