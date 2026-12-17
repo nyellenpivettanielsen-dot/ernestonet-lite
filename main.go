@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
@@ -29,6 +30,7 @@ var webFS embed.FS
 
 type Config struct {
 	Listen, DataDir                   string
+	TLSAddr, TLSCertFile, TLSKeyFile   string
 	RouterURL, RouterUser, RouterPass string
 	AdminUser, AdminPass, SecretKey   string
 	AdminNets                         []*net.IPNet
@@ -53,6 +55,9 @@ func envInt(k string, d int) int {
 func loadConfig() (*Config, error) {
 	c := &Config{
 		Listen:       env("LISTEN", ":8080"),
+		TLSAddr:      env("TLS_ADDR", ":8443"),
+		TLSCertFile:  os.Getenv("TLS_CERT_FILE"),
+		TLSKeyFile:   os.Getenv("TLS_KEY_FILE"),
 		DataDir:      env("DATA_DIR", "/data"),
 		RouterURL:    os.Getenv("ROUTER_URL"),
 		RouterUser:   env("ROUTER_USER", "ernesto-api"),
@@ -65,6 +70,17 @@ func loadConfig() (*Config, error) {
 		CooldownMin:  envInt("PAY_WINDOW_COOLDOWN_MIN", 360),
 		DefaultPrice: envInt("PRICE_CENTS", 1500),
 		DefaultDays:  envInt("PLAN_DAYS", 30),
+	}
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		return nil, errors.New("TLS_CERT_FILE e TLS_KEY_FILE devem ser configurados juntos")
+	}
+	if c.TLSCertFile != "" {
+		for _, path := range []string{c.TLSCertFile, c.TLSKeyFile} {
+			info, err := os.Stat(path)
+			if err != nil || !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("arquivo TLS ausente ou inválido: %s", path)
+			}
+		}
 	}
 	if len(c.AdminPass) < 10 {
 		return nil, errors.New("ADMIN_PASS precisa ter ao menos 10 caracteres")
@@ -206,9 +222,27 @@ func main() {
 		a.rt = NewRosREST(cfg.RouterURL, cfg.RouterUser, cfg.RouterPass)
 	}
 	go a.loop()
+	handler := a.routes()
+	if cfg.TLSCertFile != "" {
+		tlsSrv := &http.Server{
+			Addr:              cfg.TLSAddr,
+			Handler:           handler,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      60 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
+		}
+		go func() {
+			log.Printf("ErnestoNet Lite HTTPS ouvindo em %s", cfg.TLSAddr)
+			if err := tlsSrv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil && err != http.ErrServerClosed {
+				log.Fatalf("servidor HTTPS: %v", err)
+			}
+		}()
+	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           a.routes(),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -466,13 +500,13 @@ func (a *App) macOf(r *http.Request) string {
 	return m
 }
 
-func (a *App) newSession(w http.ResponseWriter, cookie, user string, admin bool, ttl time.Duration) {
+func (a *App) newSession(w http.ResponseWriter, r *http.Request, cookie, user string, admin bool, ttl time.Duration) {
 	tok := randHex(24)
 	a.smu.Lock()
 	a.sessions[tok] = &session{user: user, admin: admin, exp: time.Now().Add(ttl)}
 	a.smu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: cookie, Value: tok, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, MaxAge: int(ttl.Seconds())})
+		SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil, MaxAge: int(ttl.Seconds())})
 }
 
 func (a *App) getSession(r *http.Request, cookie string, admin bool) *session {
@@ -495,7 +529,7 @@ func (a *App) dropSession(r *http.Request, w http.ResponseWriter, cookie string)
 		delete(a.sessions, c.Value)
 		a.smu.Unlock()
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookie, Value: "", Path: "/", MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: cookie, Value: "", Path: "/", Secure: r.TLS != nil, MaxAge: -1})
 }
 
 func (a *App) userFrom(r *http.Request) string {
@@ -672,7 +706,7 @@ func (a *App) apiRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) afterLogin(w http.ResponseWriter, r *http.Request, u string) {
-	a.newSession(w, "ernesto_s", u, false, 12*time.Hour)
+	a.newSession(w, r, "ernesto_s", u, false, 12*time.Hour)
 	if mac := a.macOf(r); mac != "" {
 		_ = a.addDevice(u, mac) // se o limite estourou, o painel avisa
 	}
@@ -989,7 +1023,7 @@ func (a *App) adminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.rl.reset(key)
-	a.newSession(w, "ernesto_a", "admin", true, 8*time.Hour)
+	a.newSession(w, r, "ernesto_a", "admin", true, 8*time.Hour)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
