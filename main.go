@@ -291,7 +291,7 @@ func (a *App) reconcile() {
 	for _, ac := range a.st.S.Accounts {
 		if !ac.Blocked && ac.Expiry.After(now) {
 			for _, d := range ac.Devices {
-				want[d.MAC] = "ernestonet:" + ac.Username
+				if d.Status=="" || d.Status=="approved" { want[d.MAC] = "ernestonet:" + ac.Username }
 			}
 		}
 	}
@@ -624,6 +624,8 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/admin/api/overview", method("GET", a.adminOnly(a.adminOverview)))
 	mux.HandleFunc("/admin/api/block", method("POST", a.adminOnly(a.adminBlock)))
 	mux.HandleFunc("/admin/api/device/remove", method("POST", a.adminOnly(a.adminDeviceRemove)))
+	mux.HandleFunc("/admin/api/device/decision", method("POST", a.adminOnly(a.adminDeviceDecision)))
+	mux.HandleFunc("/admin/api/device/limit", method("POST", a.adminOnly(a.adminDeviceLimit)))
 	mux.HandleFunc("/admin/api/grant", method("POST", a.adminOnly(a.adminGrant)))
 	mux.HandleFunc("/admin/api/password", method("POST", a.adminOnly(a.adminPassword)))
 	mux.HandleFunc("/admin/api/settings", method("POST", a.adminOnly(a.adminSettings)))
@@ -696,7 +698,7 @@ func (a *App) apiRegister(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "Esse usuário já existe")
 		return
 	}
-	a.st.S.Accounts[u] = &Account{Username: u, Name: name, Phone: phone, Email: email, Pass: hash, Created: time.Now()}
+	a.st.S.Accounts[u] = &Account{Username: u, Name: name, Phone: phone, Email: email, Pass: hash, DeviceLimit: 2, Created: time.Now()}
 	err := a.st.save()
 	a.st.mu.Unlock()
 	if err != nil {
@@ -710,51 +712,44 @@ func (a *App) apiRegister(w http.ResponseWriter, r *http.Request) {
 func (a *App) afterLogin(w http.ResponseWriter, r *http.Request, u string) {
 	a.newSession(w, r, "ernesto_s", u, false, 12*time.Hour)
 	if mac := a.macOf(r); mac != "" {
-		_ = a.addDevice(u, mac) // se o limite estourou, o painel avisa
+		_ = a.addDevice(u, mac, r.Header.Get("X-Device-ID"), r.Header.Get("X-Device-Name"))
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 var errLimit = errors.New("limite de aparelhos atingido")
 
-func (a *App) addDevice(u, mac string) error {
+func (a *App) addDevice(u, mac string, meta ...string) error {
+	mac = normMAC(mac)
+	if mac == "" { return errors.New("MAC inválido") }
+	id, name := "", ""
+	if len(meta)>0 { id=strings.TrimSpace(meta[0]) }
+	if len(meta)>1 { name=strings.TrimSpace(meta[1]) }
+	if len(id)>80 { id="" }; if len(name)>40 { name=name[:40] }
+	now:=time.Now()
 	a.st.mu.Lock()
-	acc := a.st.S.Accounts[u]
-	if acc == nil {
-		a.st.mu.Unlock()
-		return errors.New("conta inexistente")
-	}
-	for _, d := range acc.Devices {
-		if d.MAC == mac {
-			a.st.mu.Unlock()
-			return nil
+	acc:=a.st.S.Accounts[u]
+	if acc==nil { a.st.mu.Unlock(); return errors.New("conta inexistente") }
+	for i:=range acc.Devices {
+		d:=&acc.Devices[i]
+		if (id!="" && d.ID==id) || d.MAC==mac {
+			d.MAC=mac; if name!="" {d.Name=name}
+			if d.Status=="" {d.Status="approved"}
+			err:=a.st.save(); a.st.mu.Unlock()
+			if err==nil {go a.reconcile()}; return err
 		}
 	}
-	if len(acc.Devices) >= a.cfg.MaxDevices {
-		a.st.mu.Unlock()
-		return errLimit
-	}
-	// um aparelho pertence à última conta que entrou nele
-	for _, o := range a.st.S.Accounts {
-		if o == acc {
-			continue
-		}
-		keep := o.Devices[:0]
-		for _, d := range o.Devices {
-			if d.MAC != mac {
-				keep = append(keep, d)
-			}
-		}
-		o.Devices = keep
-	}
-	acc.Devices = append(acc.Devices, Device{MAC: mac, Added: time.Now()})
-	err := a.st.save()
-	a.st.mu.Unlock()
-	if err != nil {
-		log.Printf("salvar estado: %v", err)
-	}
-	go a.reconcile()
-	return nil
+	limit:=acc.DeviceLimit; if limit<1 {limit=2}; if limit>3 {limit=3}
+	approved:=0
+	for _,d:=range acc.Devices {if d.Status==""||d.Status=="approved" {approved++}}
+	if len(acc.Devices)>=3 {a.st.mu.Unlock(); return errLimit}
+	status:="pending"; approvedAt:=time.Time{}
+	if approved<limit {status="approved"; approvedAt=now}
+	if id=="" {id=randHex(16)}
+	acc.Devices=append(acc.Devices,Device{ID:id,MAC:mac,Name:name,Status:status,Added:now,Requested:now,Approved:approvedAt})
+	err:=a.st.save(); a.st.mu.Unlock()
+	if err==nil && status=="approved" {go a.reconcile()}
+	return err
 }
 
 func (a *App) apiLogin(w http.ResponseWriter, r *http.Request) {
@@ -817,10 +812,8 @@ func (a *App) apiMe(w http.ResponseWriter, r *http.Request) {
 	devs := []map[string]any{}
 	registered := false
 	for _, d := range acc.Devices {
-		if d.MAC == mac {
-			registered = true
-		}
-		devs = append(devs, map[string]any{"mac": d.MAC, "added": d.Added, "current": d.MAC == mac})
+		if d.MAC == mac && (d.Status=="" || d.Status=="approved") { registered=true }
+		devs=append(devs,map[string]any{"id":d.ID,"mac":d.MAC,"name":d.Name,"status":d.Status,"added":d.Added,"requested":d.Requested,"approved":d.Approved,"current":d.MAC==mac})
 	}
 	resp := map[string]any{
 		"username":   acc.Username,
@@ -830,7 +823,8 @@ func (a *App) apiMe(w http.ResponseWriter, r *http.Request) {
 		"devices":    devs,
 		"mac":        mac,
 		"registered": registered,
-		"max":        a.cfg.MaxDevices,
+		"max":        3,
+		"limit":      acc.DeviceLimit,
 		"price":      a.st.S.Settings.PriceCents,
 		"days":       a.st.S.Settings.PlanDays,
 	}
@@ -839,21 +833,11 @@ func (a *App) apiMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) apiDeviceAdd(w http.ResponseWriter, r *http.Request) {
-	var in struct{}
-	if !readJSON(w, r, &in) {
-		return
-	}
-	u := a.userFrom(r)
-	if u == "" {
-		fail(w, 401, "faça login")
-		return
-	}
-	mac := a.macOf(r)
-	if mac == "" {
-		fail(w, 400, "Não consegui identificar este aparelho")
-		return
-	}
-	if err := a.addDevice(u, mac); err != nil {
+	var in struct { ID string `json:"id"`; Name string `json:"name"` }
+	if !readJSON(w,r,&in){return}
+	u:=a.userFrom(r); if u=="" {fail(w,401,"faça login");return}
+	mac:=a.macOf(r); if mac=="" {fail(w,400,"Não consegui identificar este aparelho");return}
+	if err:=a.addDevice(u,mac,in.ID,in.Name); err!=nil {
 		if errors.Is(err, errLimit) {
 			fail(w, 409, "Limite de "+strconv.Itoa(a.cfg.MaxDevices)+" aparelhos. Remova um antes de cadastrar este.")
 			return
@@ -861,7 +845,7 @@ func (a *App) apiDeviceAdd(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, 200, map[string]string{"status":"solicitado"})
 }
 
 func (a *App) apiDeviceRemove(w http.ResponseWriter, r *http.Request) {
@@ -1182,6 +1166,34 @@ func (a *App) adminDeviceRemove(w http.ResponseWriter, r *http.Request) {
 }
 
 // days > 0 soma dias de acesso (cortesia); days == 0 corta o acesso agora.
+func (a *App) adminDeviceDecision(w http.ResponseWriter,r *http.Request) {
+	var in struct { Username string `json:"username"`; MAC string `json:"mac"`; Approve bool `json:"approve"` }
+	if !readJSON(w,r,&in){return}; mac:=normMAC(in.MAC); if mac=="" {fail(w,400,"MAC inválido");return}
+	a.st.mu.Lock(); acc:=a.st.S.Accounts[in.Username]
+	if acc==nil {a.st.mu.Unlock();fail(w,404,"conta não encontrada");return}
+	found:=false
+	for i:=range acc.Devices {d:=&acc.Devices[i];if d.MAC!=mac||d.Status!="pending"{continue};found=true
+		if in.Approve {n:=0;for _,x:=range acc.Devices{if x.Status==""||x.Status=="approved"{n++}}
+			if n>=acc.DeviceLimit||n>=3 {a.st.mu.Unlock();fail(w,409,"Limite autorizado atingido; aumente o limite antes.");return}
+			d.Status="approved";d.Approved=time.Now()
+		}else{acc.Devices=append(acc.Devices[:i],acc.Devices[i+1:]...)}
+		break
+	}
+	if found {_=a.st.save()};a.st.mu.Unlock()
+	if !found {fail(w,404,"solicitação não encontrada");return};if in.Approve {go a.reconcile()}
+	writeJSON(w,200,map[string]bool{"ok":true})
+}
+
+func (a *App) adminDeviceLimit(w http.ResponseWriter,r *http.Request) {
+	var in struct {Username string `json:"username"`;Limit int `json:"limit"`}
+	if !readJSON(w,r,&in){return};if in.Limit<1||in.Limit>3{fail(w,400,"O limite deve ser entre 1 e 3.");return}
+	a.st.mu.Lock();acc:=a.st.S.Accounts[in.Username];if acc==nil{a.st.mu.Unlock();fail(w,404,"conta não encontrada");return}
+	n:=0;for _,d:=range acc.Devices{if d.Status==""||d.Status=="approved"{n++}}
+	if in.Limit<n{a.st.mu.Unlock();fail(w,409,"Remova aparelhos autorizados antes de reduzir o limite.");return}
+	acc.DeviceLimit=in.Limit;err:=a.st.save();a.st.mu.Unlock();if err!=nil{fail(w,500,"erro ao salvar");return}
+	writeJSON(w,200,map[string]bool{"ok":true})
+}
+
 func (a *App) adminGrant(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username string `json:"username"`
