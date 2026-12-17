@@ -102,6 +102,8 @@
       ctb.appendChild(el('tr', {}, el('td', { colspan: '7', class: 'hint' }, 'Nenhum dispositivo conectado neste momento.')));
     }
 
+    var connectedMACs = {};
+    connected.forEach(function(d){ connectedMACs[String(d.mac||'').toUpperCase()] = true; });
     $('#count').textContent = '(' + o.accounts.length + ')';
     var tb = $('#accs');
     tb.replaceChildren();
@@ -109,7 +111,7 @@
       var devs = el('div', {});
       a.devices.forEach(function (d) {
         devs.appendChild(el('div', {}, el('strong', {}, d.name || 'Aparelho sem nome'), ' ',
-          el('code', {}, d.mac), ' ', el('span',{class:'hint'},d.status==='pending'?'(pendente)':'(autorizado)'), ' ',
+          el('code', {}, d.mac), ' ', el('span',{class:'hint'},d.status==='pending'?'(aguardando aprovação)':(connectedMACs[String(d.mac||'').toUpperCase()]?'(conectado)':'(desconectado)')), ' ',
           el('button', { type: 'button', class: 'sec sm', title: 'Remover aparelho', onclick: function () {
             if (confirm('Remover ' + d.mac + ' de ' + a.username + '?')) run(function () { return api('/admin/api/device/remove', { username: a.username, mac: d.mac }); });
           } }, '✕')));
