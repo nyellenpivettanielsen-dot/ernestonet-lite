@@ -1070,6 +1070,7 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		Expiry   time.Time `json:"expiry"`
 		Devices []Device `json:"devices"`
 		DeviceLimit int `json:"device_limit"`
+		PlanDays int `json:"plan_days"`
 		Created time.Time `json:"created"`
 	}
 	accs := []accView{}
@@ -1078,7 +1079,7 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	for _, ac := range a.st.S.Accounts {
 		devs := append([]Device{}, ac.Devices...)
 		accs = append(accs, accView{ac.Username, ac.Name, ac.Phone, ac.Email, ac.Blocked,
-			!ac.Blocked && ac.Expiry.After(now), ac.Expiry, devs, ac.DeviceLimit, ac.Created})
+			!ac.Blocked && ac.Expiry.After(now), ac.Expiry, devs, ac.DeviceLimit, a.st.S.Settings.PlanDays, ac.Created})
 	}
 	for _, p := range a.st.S.Payments {
 		cp := *p
