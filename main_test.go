@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net"
+	"net/http"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -423,3 +424,64 @@ func TestDeviceStatusRefreshCachesRouterSnapshotAndKeepsLastGoodDataOnError(t *t
 type failingActiveRouter struct { *activeSessionRouter }
 func (r *failingActiveRouter) ListActiveDevices() ([]ActiveDevice, error) { return nil, errors.New("router offline") }
 
+
+
+func TestModeratorCannotManageOtherModeratorAccounts(t *testing.T) {
+	_, adminNet, err := net.ParseCIDR("192.168.88.0/24")
+	if err != nil { t.Fatal(err) }
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	st.S.Accounts["moderador"] = &Account{Username: "moderador", Role: "moderator"}
+	st.S.Accounts["cliente"] = &Account{Username: "cliente"}
+	a := &App{
+		st: st,
+		cfg: &Config{AdminNets: []*net.IPNet{adminNet}},
+		sessions: map[string]*session{
+			"moderator-token": {user: "moderador", admin: true, exp: time.Now().Add(time.Hour)},
+			"super-token": {user: superAdminSessionUser, admin: true, exp: time.Now().Add(time.Hour)},
+		},
+	}
+	moderatorReq := httptest.NewRequest("POST", "/admin/api/block", strings.NewReader("{}"))
+	moderatorReq.RemoteAddr = "192.168.88.10:12345"
+	moderatorReq.AddCookie(&http.Cookie{Name: "ernesto_a", Value: "moderator-token"})
+	if a.canManageTargetAccount(moderatorReq, "moderador") {
+		t.Fatal("moderator must not manage a moderator account")
+	}
+	if !a.canManageTargetAccount(moderatorReq, "cliente") {
+		t.Fatal("moderator should still manage a customer account")
+	}
+	superReq := httptest.NewRequest("POST", "/admin/api/block", strings.NewReader("{}"))
+	superReq.RemoteAddr = "192.168.88.10:12345"
+	superReq.AddCookie(&http.Cookie{Name: "ernesto_a", Value: "super-token"})
+	if !a.canManageTargetAccount(superReq, "moderador") {
+		t.Fatal("super administrator must manage moderator accounts")
+	}
+}
+
+func TestModeratorAccountMutationReturnsForbidden(t *testing.T) {
+	_, adminNet, err := net.ParseCIDR("192.168.88.0/24")
+	if err != nil { t.Fatal(err) }
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	st.S.Accounts["alvo"] = &Account{Username: "alvo", Role: "moderator"}
+	a := &App{
+		st: st,
+		cfg: &Config{AdminNets: []*net.IPNet{adminNet}},
+		sessions: map[string]*session{
+			"moderator-token": {user: "moderador", admin: true, exp: time.Now().Add(time.Hour)},
+		},
+	}
+	body := `{"username":"alvo","blocked":true}`
+	req := httptest.NewRequest("POST", "/admin/api/block", strings.NewReader(body))
+	req.Header.Set("X-Requested-With", "fetch")
+	req.RemoteAddr = "192.168.88.10:12345"
+	req.AddCookie(&http.Cookie{Name: "ernesto_a", Value: "moderator-token"})
+	rec := httptest.NewRecorder()
+	a.adminBlock(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status=%d body=%s, want 403", rec.Code, rec.Body.String())
+	}
+	if st.S.Accounts["alvo"].Blocked {
+		t.Fatal("forbidden mutation changed target account")
+	}
+}

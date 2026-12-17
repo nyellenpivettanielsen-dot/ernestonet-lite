@@ -105,7 +105,7 @@
     $('#formLogin').hidden = true;
     $('#panel').hidden = false;
     var isSuper = o.current_role === 'admin';
-    document.querySelector('h1').textContent = isSuper ? 'ErnestoNet — Administração' : 'ErnestoNet — Moderador';
+    document.querySelector('h1').textContent = isSuper ? 'ERNΞSTØNET — Administração' : 'ERNΞSTØNET — Moderador';
     var backupLink = document.querySelector('a[href="/admin/api/backup"]');
     if (backupLink) { var bb=backupLink.querySelector('button'); bb.disabled=!isSuper; bb.title=isSuper?'':'Somente o administrador principal pode fazer backup'; backupLink.style.pointerEvents=isSuper?'':'none'; backupLink.style.opacity=isSuper?'':'0.5'; backupLink.setAttribute('aria-disabled',String(!isSuper)); }
     // Indicadores visuais calculados com os dados do endpoint já existente.
@@ -161,32 +161,34 @@
       if (!a.devices.length) devs.appendChild(el('span', { class: 'hint' }, '—'));
       var status = a.blocked ? el('span', { class: 'pill off' }, 'bloqueado')
         : a.active ? el('span', { class: 'pill on' }, 'ativo') : el('span', { class: 'pill' }, 'sem acesso');
+      var canManage = isSuper || a.role !== 'moderator';
       var actions = el('div', { class: 'row' },
         isSuper ? el('button', { type: 'button', class: 'sec sm', onclick: function () {
           var promote=a.role!=='moderator'; if(!confirm((promote?'Promover ':'Remover função de moderador de ')+a.username+'?'))return;
           run(function(){return api('/admin/api/promote',{username:a.username,promote:promote});},promote?'Usuário promovido a moderador.':'Moderador rebaixado a cliente.');
         } },a.role==='moderator'?'Remover moderador':'Promover a moderador') : null,
-        el('button', { type: 'button', class: 'sm ' + (a.blocked ? '' : 'danger'), onclick: function () {
+        canManage ? el('button', { type: 'button', class: 'sm ' + (a.blocked ? '' : 'danger'), onclick: function () {
           run(function () { return api('/admin/api/block', { username: a.username, blocked: !a.blocked }); });
-        } }, a.blocked ? 'Liberar' : 'Bloquear'),
-        el('button', { type: 'button', class: 'sec sm', onclick: function () {
+        } }, a.blocked ? 'Liberar' : 'Bloquear') : null,
+        canManage ? el('button', { type: 'button', class: 'sec sm', onclick: function () {
           var d = prompt('Quantos dias de cortesia para ' + a.username + '?', '30');
           if (d === null) return;
           run(function () { return api('/admin/api/grant', { username: a.username, days: parseInt(d, 10) || 0 }); });
-        } }, '+ dias'),
-        el('button', { type: 'button', class: 'sec sm', onclick: function () {
+        } }, '+ dias') : null,
+        canManage ? el('button', { type: 'button', class: 'sec sm', onclick: function () {
           if (confirm('Cortar o acesso de ' + a.username + ' agora?')) run(function () { return api('/admin/api/grant', { username: a.username, days: 0 }); });
-        } }, 'Cortar'),
-        el('button', { type: 'button', class: 'sec sm', onclick: function () {
+        } }, 'Cortar') : null,
+        canManage ? el('button', { type: 'button', class: 'sec sm', onclick: function () {
           var lim = prompt('Limite de aparelhos autorizados (1 a 3):', String(a.device_limit || 1));
           if (lim === null) return;
           run(function () { return api('/admin/api/device/limit', { username: a.username, limit: parseInt(lim,10) }); });
-        } }, 'Limite'),
-        el('button', { type: 'button', class: 'sec sm', onclick: function () {
+        } }, 'Limite') : null,
+        canManage ? el('button', { type: 'button', class: 'sec sm', onclick: function () {
           var p = prompt('Nova senha para ' + a.username + ' (mínimo 8 caracteres):');
           if (!p) return;
           run(function () { return api('/admin/api/password', { username: a.username, password: p }); });
-        } }, 'Senha'));
+        } }, 'Senha') : null,
+        !canManage ? el('span', { class: 'hint' }, 'Somente o administrador principal') : null);
       return el('tr', {},
         el('td', {}, el('strong', {}, a.username), a.role==='moderator'?el('div',{class:'pill'},'Moderador'):null),
         el('td', {}, a.name, el('br'), el('span', { class: 'hint' }, a.phone + ' · ' + a.email)),
