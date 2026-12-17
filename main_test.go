@@ -115,6 +115,9 @@ func TestLegacyDevicesArePreservedDuringMigration(t *testing.T) {
 	acc:=st.S.Accounts["cliente"]
 	if acc.DeviceLimit!=2 {t.Fatalf("legacy limit=%d, want 2",acc.DeviceLimit)}
 	if len(acc.Devices)!=2 || acc.Devices[0].Status!="approved" || acc.Devices[1].Status!="approved" {t.Fatalf("legacy devices not preserved: %#v",acc.Devices)}
+	firstID:=acc.Devices[0].ID
+	reloaded,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
+	if reloaded.S.Accounts["cliente"].Devices[0].ID!=firstID{t.Fatal("migrated device ID was not persisted across restart")}
 }
 
 
@@ -194,4 +197,15 @@ func TestReconcileOnlyBindsApprovedDevices(t *testing.T) {
 	bindings,err:=router.ListBindings();if err!=nil{t.Fatal(err)}
 	if len(bindings)!=1{t.Fatalf("got %d bindings, want only approved device",len(bindings))}
 	if bindings[0].MAC!="AA:BB:CC:00:00:01"{t.Fatalf("unexpected binding: %#v",bindings[0])}
+}
+
+
+func TestLegacyCourtesyRecordMigratesWithoutLoss(t *testing.T) {
+	path:=filepath.Join(t.TempDir(),"state.json")
+	legacy:=`{"accounts":{},"daily_courtesy":{"cliente":{"username":"cliente","date":"2026-12-17","mac":"AA:BB:CC:00:00:01","granted":"2026-12-17T12:00:00Z","until":"2026-12-17T12:10:00Z"}}}`
+	if err:=os.WriteFile(path,[]byte(legacy),0600);err!=nil{t.Fatal(err)}
+	st,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
+	if _,ok:=st.S.DailyCourtesy["cliente|2026-12-17"];!ok{t.Fatalf("legacy courtesy record missing: %#v",st.S.DailyCourtesy)}
+	reloaded,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
+	if _,ok:=reloaded.S.DailyCourtesy["cliente|2026-12-17"];!ok{t.Fatal("courtesy migration was not persisted")}
 }
