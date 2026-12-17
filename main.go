@@ -728,6 +728,18 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	if len(meta)>1 { name=strings.TrimSpace(meta[1]) }
 	if len(id)>80 { id="" }; if len(name)>40 { name=name[:40] }
 	now:=time.Now()
+	// Uma sessão Hotspot autenticada comprova que a conta validou suas credenciais.
+	// Se o MAC mudou, uma vaga aprovada e atualmente offline pode ser reutilizada.
+	activeMACs := map[string]bool{}
+	activeSessions := 0
+	if sessions, err := a.rt.ListActiveDevices(); err == nil {
+		for _, session := range sessions {
+			if session.Authenticated && session.Username == u {
+				activeMACs[session.MAC] = true
+				activeSessions++
+			}
+		}
+	}
 	a.st.mu.Lock()
 	acc:=a.st.S.Accounts[u]
 	if acc==nil { a.st.mu.Unlock(); return errors.New("conta inexistente") }
@@ -754,6 +766,31 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	limit:=acc.DeviceLimit; if limit<1 {limit=1}; if limit>3 {limit=3}
 	approved:=0
 	for _,d:=range acc.Devices {if d.Status==""||d.Status=="approved" {approved++}}
+	if approved >= limit && activeSessions > 0 && activeSessions <= limit {
+		for i := range acc.Devices {
+			d := &acc.Devices[i]
+			if (d.Status == "" || d.Status == "approved") && !activeMACs[d.MAC] {
+				oldMAC := d.MAC
+				d.MAC = mac
+				if name != "" { d.Name = name }
+				d.Status = "approved"
+				d.Added, d.Requested, d.Approved = now, now, now
+				// Retira o MAC antigo de qualquer outra conta, sem transferir
+				// uma sessão ativa ou ultrapassar o limite simultâneo da conta.
+				for _, other := range a.st.S.Accounts {
+					if other == acc { continue }
+					keep := other.Devices[:0]
+					for _, od := range other.Devices { if od.MAC != mac { keep = append(keep, od) } }
+					other.Devices = keep
+				}
+				_ = oldMAC // o reconcile remove a autorização antiga após salvar.
+				err := a.st.save()
+				a.st.mu.Unlock()
+				if err == nil { go a.reconcile() }
+				return err
+			}
+		}
+	}
 	if len(acc.Devices)>=3 {a.st.mu.Unlock(); return errLimit}
 	// A transferência de MAC só ocorre depois de confirmar que a nova conta
 	// pode cadastrar o dispositivo, evitando remover um cadastro em erro de limite.
