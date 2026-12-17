@@ -163,7 +163,7 @@
         : a.active ? el('span', { class: 'pill on' }, 'ativo') : el('span', { class: 'pill' }, 'sem acesso');
       var canManage = isSuper || a.role !== 'moderator';
       var actions = el('div', { class: 'row' },
-        isSuper ? el('button', { type: 'button', class: 'sec sm', onclick: function () {
+        isSuper ? el('button', { type: 'button', class: 'moderator-btn sm', onclick: function () {
           var promote=a.role!=='moderator'; if(!confirm((promote?'Promover ':'Remover função de moderador de ')+a.username+'?'))return;
           run(function(){return api('/admin/api/promote',{username:a.username,promote:promote});},promote?'Usuário promovido a moderador.':'Moderador rebaixado a cliente.');
         } },a.role==='moderator'?'Remover moderador':'Promover a moderador') : null,
@@ -174,7 +174,7 @@
           var d = prompt('Quantos dias de cortesia para ' + a.username + '?', '30');
           if (d === null) return;
           run(function () { return api('/admin/api/grant', { username: a.username, days: parseInt(d, 10) || 0 }); });
-        } }, '+ dias') : null,
+        } }, 'Cortesia') : null,
         canManage ? el('button', { type: 'button', class: 'sec sm', onclick: function () {
           if (confirm('Cortar o acesso de ' + a.username + ' agora?')) run(function () { return api('/admin/api/grant', { username: a.username, days: 0 }); });
         } }, 'Cortar') : null,
@@ -188,6 +188,11 @@
           if (!p) return;
           run(function () { return api('/admin/api/password', { username: a.username, password: p }); });
         } }, 'Senha') : null,
+        canManage ? el('button', { type: 'button', class: 'danger sm', onclick: function () {
+          var warning = 'Você tem certeza que deseja excluir a conta de ' + a.username + '?\\n\\nA exclusão é irreversível. O cliente precisará criar uma nova conta e perderá todos os benefícios e qualquer plano que esteja ativo.';
+          if (!confirm(warning)) return;
+          run(function () { return api('/admin/api/account/delete', { username: a.username }); }, 'Conta excluída.');
+        } }, 'Excluir conta') : null,
         !canManage ? el('span', { class: 'hint' }, 'Somente o administrador principal') : null);
       return el('tr', {},
         el('td', {}, el('strong', {}, a.username), a.role==='moderator'?el('div',{class:'pill'},'Moderador'):null),
