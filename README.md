@@ -16,7 +16,7 @@ Portal de internet paga (Pix) para MikroTik, **tudo dentro do próprio roteador*
 
 ```
 celular → Hotspot MikroTik → (login.html redireciona) → portal no container 172.31.255.2:8080
-portal  → confirma Pix no Mercado Pago → cria ip-binding "bypassed" para os MACs da conta
+portal HTTP :8080 (mantido) e HTTPS :8443 (opcional) → confirma Pix no Mercado Pago → cria ip-binding "bypassed" para os MACs da conta
 a cada 30 s o serviço compara "quem deve ter internet" × "regras no roteador" e corrige (expira, bloqueia, restaura após reboot)
 ```
 
@@ -47,6 +47,8 @@ Sem `ROUTER_URL`, ele usa um roteador e um gateway **falsos** (o Pix "aprova" em
 | `MAX_DEVICES` | `3` | |
 | `PAY_WINDOW_MIN` / `PAY_WINDOW_COOLDOWN_MIN` | `10` / `360` | |
 | `DATA_DIR` | `/data` | onde fica `state.json` |
+| `TLS_ADDR` | `:8443` | endereço/porta HTTPS adicional |
+| `TLS_CERT_FILE` / `TLS_KEY_FILE` | vazio / vazio | caminhos do certificado e da chave PEM; devem ser definidos juntos. Ex.: `/data/tls.crt` e `/data/tls.key`. Se ambos ficarem vazios, HTTPS fica desligado e HTTP :8080 continua igual. |
 
 ## Backup e restauração
 
@@ -62,7 +64,7 @@ conferidas no provedor que as criou, mesmo se você trocar depois.
 
 ## Limites conhecidos (leia)
 
-- **Sem HTTPS.** O portal fala HTTP na rede local. Em Wi-Fi aberto, outras pessoas podem ler o tráfego do portal (incluindo a senha digitada). Mitigações: use WPA2 no Wi-Fi, e oriente o cliente a usar uma senha que não use em outro lugar. Para HTTPS de verdade seria preciso nome + certificado (próximo passo possível).
+- **HTTPS opcional e paralelo.** Por padrão, o portal continua em HTTP na porta 8080. Quando `TLS_CERT_FILE` e `TLS_KEY_FILE` são configurados juntos, o mesmo aplicativo também atende HTTPS na porta 8443; a porta HTTP não é removida nem redirecionada automaticamente. Cookies de sessão recebem `Secure` somente nas conexões HTTPS. Para usar HTTPS, o certificado precisa corresponder ao nome DNS acessado e a autoridade certificadora local precisa ser confiada nos aparelhos. Não habilite o redirecionamento do Hotspot antes de testar o HTTPS. Enquanto o HTTP permanecer acessível, ele não protege senhas em trânsito; use-o apenas como compatibilidade durante a migração.
 - **Identidade = MAC.** Aparelhos com "MAC privado/aleatório" (iOS/Android) podem gerar MAC diferente por rede; peça aos clientes para desligar esse recurso para esta rede. MAC pode ser clonado por quem souber.
 - A tela de conectados usa as sessões ativas do Hotspot. O nome do aparelho só aparece quando o cliente o anuncia na concessão DHCP; caso contrário, será mostrado "Nome não informado pelo aparelho".
 - **Estorno/chargeback** depois de aprovado **não** é detectado: confira no painel do Mercado Pago e corte o acesso no painel.
