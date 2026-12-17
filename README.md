@@ -9,7 +9,7 @@ Portal de internet paga (Pix) para MikroTik, **tudo dentro do próprio roteador*
 - Cada conta tem até **3 aparelhos** (MAC). O MAC é descoberto pelo **roteador** (via IP de origem), não pelo navegador.
 - Paga **R$ 15,00 por 30 dias** (editável no painel) via **Pix Mercado Pago**.
 - O acesso só é liberado quando **o servidor confirma** o pagamento na API do Mercado Pago (valor, referência e moeda conferidos). Não usa webhook: o roteador é quem consulta, então CGNAT não atrapalha.
-- Painel admin (só pela rede interna): ver clientes e aparelhos, **bloquear/liberar**, remover aparelho, dar dias de cortesia, cortar acesso, trocar senha de cliente, **trocar forma de pagamento / token / preço**, ver pagamentos, baixar backup.
+- Painel admin (só pela rede interna): ver clientes e aparelhos, **ver dispositivos conectados em tempo real** (usuário, MAC, IP, nome anunciado pelo aparelho, tempo conectado e situação do pagamento), **bloquear/liberar**, remover aparelho, dar dias de cortesia, cortar acesso, trocar senha de cliente, **trocar forma de pagamento / token / preço**, ver pagamentos, baixar backup.
 - Janela de 10 minutos de internet ao gerar o Pix (para abrir o app do banco), no máximo 1 vez a cada 6 h por aparelho. `PAY_WINDOW_MIN=0` desliga.
 
 ## Como funciona (resumo)
@@ -64,6 +64,7 @@ conferidas no provedor que as criou, mesmo se você trocar depois.
 
 - **Sem HTTPS.** O portal fala HTTP na rede local. Em Wi-Fi aberto, outras pessoas podem ler o tráfego do portal (incluindo a senha digitada). Mitigações: use WPA2 no Wi-Fi, e oriente o cliente a usar uma senha que não use em outro lugar. Para HTTPS de verdade seria preciso nome + certificado (próximo passo possível).
 - **Identidade = MAC.** Aparelhos com "MAC privado/aleatório" (iOS/Android) podem gerar MAC diferente por rede; peça aos clientes para desligar esse recurso para esta rede. MAC pode ser clonado por quem souber.
+- A tela de conectados usa as sessões ativas do Hotspot. O nome do aparelho só aparece quando o cliente o anuncia na concessão DHCP; caso contrário, será mostrado "Nome não informado pelo aparelho".
 - **Estorno/chargeback** depois de aprovado **não** é detectado: confira no painel do Mercado Pago e corte o acesso no painel.
 - **Sem recuperação automática de senha** (e-mail/SMS): o admin troca a senha pelo painel.
 - **Uma instância, um roteador:** se o roteador queimar, a restauração depende do backup que você baixou.
