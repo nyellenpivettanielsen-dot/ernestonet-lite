@@ -699,7 +699,7 @@ func (a *App) apiRegister(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "Esse usuário já existe")
 		return
 	}
-	a.st.S.Accounts[u] = &Account{Username: u, Name: name, Phone: phone, Email: email, Pass: hash, DeviceLimit: 1, Created: time.Now()}
+	a.st.S.Accounts[u] = &Account{Username: u, Name: name, Phone: phone, Email: email, Pass: hash, DeviceLimit: 2, Created: time.Now()}
 	err := a.st.save()
 	a.st.mu.Unlock()
 	if err != nil {
@@ -728,20 +728,8 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	if len(meta)>1 { name=strings.TrimSpace(meta[1]) }
 	if len(id)>80 { id="" }; if len(name)>40 { name=name[:40] }
 	now:=time.Now()
-	// Uma sessão Hotspot autenticada comprova que a conta validou suas credenciais.
-	// Se o MAC mudou, uma vaga aprovada e atualmente offline pode ser reutilizada.
-	activeMACs := map[string]bool{}
-	activeSessions := 0
-	if sessions, err := a.rt.ListActiveDevices(); err == nil {
-		for _, session := range sessions {
-			if session.Authenticated && session.Username == u {
-				activeMACs[session.MAC] = true
-				activeSessions++
-			}
-		}
-	}
 	a.st.mu.Lock()
-	acc:=a.st.S.Accounts[u]
+cc:=a.st.S.Accounts[u]
 	if acc==nil { a.st.mu.Unlock(); return errors.New("conta inexistente") }
 	for i:=range acc.Devices {
 		d:=&acc.Devices[i]
