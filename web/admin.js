@@ -148,7 +148,7 @@
       tb.appendChild(el('tr', {},
         el('td', {}, el('strong', {}, a.username)),
         el('td', {}, a.name, el('br'), el('span', { class: 'hint' }, a.phone + ' · ' + a.email)),
-        el('td', {}, status, el('br'), el('span', { class: 'hint' }, 'até ' + fmt(a.expiry))),
+        el('td', {}, status, el('br'), el('span', { class: 'hint' }, 'Plano de ' + (a.plan_days || 30) + ' dias'), el('br'), el('span', { class: 'hint' }, 'até ' + fmt(a.expiry))),
         el('td', {}, devs),
         el('td', {}, actions)));
     });
