@@ -92,7 +92,7 @@ func TestTLSConfigAcceptsMountedFiles(t *testing.T) {
 }
 
 
-func TestDeviceApprovalDefaultsToTwoAndAllowsThirdByRequest(t *testing.T) {
+func TestDeviceApprovalRespectsConfiguredLimitAndAllowsThirdByRequest(t *testing.T) {
 	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
 	if err != nil { t.Fatal(err) }
 	st.S.Accounts["cliente"] = &Account{Username:"cliente", DeviceLimit:2}
@@ -106,6 +106,20 @@ func TestDeviceApprovalDefaultsToTwoAndAllowsThirdByRequest(t *testing.T) {
 	if acc.Devices[0].Status!="approved" || acc.Devices[1].Status!="approved" {t.Fatalf("first two devices should be approved: %#v",acc.Devices)}
 	if acc.Devices[2].Status!="pending" {t.Fatalf("third requested device must wait for approval: %#v",acc.Devices[2])}
 	if err:=a.addDevice("cliente","AA:BB:CC:00:00:04","device-4","Quarto"); err!=errLimit {t.Fatalf("fourth device error=%v, want errLimit",err)}
+}
+
+func TestUnconfiguredAccountStartsWithOneAuthorizedDevice(t *testing.T) {
+ st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+ if err != nil { t.Fatal(err) }
+ st.S.Accounts["cliente"] = &Account{Username:"cliente"}
+ a := &App{st:st, rt:NewMockRouter()}
+ if err := a.addDevice("cliente", "AA:BB:CC:00:00:01", "browser-1", "Celular"); err != nil { t.Fatal(err) }
+ if err := a.addDevice("cliente", "AA:BB:CC:00:00:02", "browser-2", "Notebook"); err != nil { t.Fatal(err) }
+ devices := st.S.Accounts["cliente"].Devices
+ if devices[0].Status != "approved" || devices[1].Status != "pending" {
+  t.Fatalf("first device must be approved and second pending: %#v", devices)
+ }
+ if st.S.Accounts["cliente"].DeviceLimit != 1 { t.Fatalf("device limit=%d, want 1", st.S.Accounts["cliente"].DeviceLimit) }
 }
 
 func TestLegacyDevicesArePreservedDuringMigration(t *testing.T) {
@@ -134,12 +148,12 @@ func TestDailyCourtesyOncePerBrasiliaDay(t *testing.T) {
 }
 
 
-func TestLegacyAccountWithoutDevicesDefaultsToTwo(t *testing.T) {
+func TestLegacyAccountWithoutDevicesDefaultsToOne(t *testing.T) {
 	path:=filepath.Join(t.TempDir(),"state.json")
 	legacy:=`{"accounts":{"cliente":{"username":"cliente","devices":[]}}}`
 	if err:=os.WriteFile(path,[]byte(legacy),0600);err!=nil{t.Fatal(err)}
 	st,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
-	if got:=st.S.Accounts["cliente"].DeviceLimit;got!=2{t.Fatalf("legacy empty account limit=%d, want 2",got)}
+	if got:=st.S.Accounts["cliente"].DeviceLimit;got!=1{t.Fatalf("legacy empty account limit=%d, want 1",got)}
 }
 
 func TestDailyCourtesyHistoryKeepsMultipleDays(t *testing.T) {
