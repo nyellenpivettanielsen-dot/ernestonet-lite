@@ -159,7 +159,7 @@
         el('td',{},x.device.name||'Aparelho sem nome'),
         el('td',{},el('code',{},x.device.mac)),
         el('td',{},fmt(x.device.requested)),
-        el('td',{},el('button',{type:'button',class:'sm',onclick:function(){run(function(){return api('/admin/api/device/decision',{username:x.account.username,mac:x.device.mac,approve:true});},'Aparelho aprovado.');}},'Aprovar'),' ',
+        el('td',{},el('button',{type:'button',class:'sm',onclick:function(){run(function(){return api('/admin/api/device/decision',{username:x.account.username,mac:x.device.mac,approve:true});},'Aparelho aprovado.');}},'Aprovar e liberar vaga'),' ',
           el('button',{type:'button',class:'sec sm',onclick:function(){run(function(){return api('/admin/api/device/decision',{username:x.account.username,mac:x.device.mac,approve:false});},'Solicitação recusada.');}},'Recusar'))));
     });
     if(!pending.length)rq.appendChild(el('tr',{},el('td',{colspan:'5',class:'hint'},'Nenhuma solicitação pendente.')));
