@@ -104,6 +104,14 @@
     }
     $('#formLogin').hidden = true;
     $('#panel').hidden = false;
+    // Indicadores visuais calculados com os dados do endpoint já existente.
+    var activeCount = (o.accounts || []).filter(function (a) { return a.active && !a.blocked; }).length;
+    var connectedCount = (o.connected_devices || []).filter(function (d) { return d.connected === true; }).length;
+    var pendingCount = (o.payments || []).filter(function (p) { return p.status === 'pending'; }).length;
+    $('#kpiClients').textContent = (o.accounts || []).length;
+    $('#kpiActive').textContent = activeCount;
+    $('#kpiConnected').textContent = connectedCount;
+    $('#kpiPending').textContent = pendingCount;
 
     var sel = $('#sprov');
     if (document.activeElement !== sel) {
