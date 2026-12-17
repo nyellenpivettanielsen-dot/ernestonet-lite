@@ -132,7 +132,7 @@
           if (confirm('Cortar o acesso de ' + a.username + ' agora?')) run(function () { return api('/admin/api/grant', { username: a.username, days: 0 }); });
         } }, 'Cortar'),
         el('button', { type: 'button', class: 'sec sm', onclick: function () {
-          var lim = prompt('Limite de aparelhos autorizados (1 a 3):', String(a.device_limit || 2));
+          var lim = prompt('Limite de aparelhos autorizados (1 a 3):', String(a.device_limit || 1));
           if (lim === null) return;
           run(function () { return api('/admin/api/device/limit', { username: a.username, limit: parseInt(lim,10) }); });
         } }, 'Limite'),
