@@ -20,8 +20,13 @@ import (
 )
 
 type Device struct {
-	MAC   string    `json:"mac"`
-	Added time.Time `json:"added"`
+	ID        string    `json:"id"`
+	MAC       string    `json:"mac"`
+	Name      string    `json:"name"`
+	Status    string    `json:"status"` // approved | pending
+	Added     time.Time `json:"added"`
+	Requested time.Time `json:"requested"`
+	Approved  time.Time `json:"approved"`
 }
 
 type Account struct {
@@ -32,8 +37,9 @@ type Account struct {
 	Pass     string    `json:"pass"`
 	Blocked  bool      `json:"blocked"`
 	Expiry   time.Time `json:"expiry"`
-	Devices  []Device  `json:"devices"`
-	Created  time.Time `json:"created"`
+	Devices     []Device  `json:"devices"`
+	DeviceLimit int       `json:"device_limit"`
+	Created     time.Time `json:"created"`
 }
 
 type Payment struct {
@@ -56,12 +62,21 @@ type Settings struct {
 	PlanDays   int               `json:"plan_days"`
 }
 
+type CourtesyRecord struct {
+	Username string    `json:"username"`
+	Date     string    `json:"date"`
+	MAC      string    `json:"mac"`
+	Granted  time.Time `json:"granted"`
+	Until    time.Time `json:"until"`
+}
+
 type State struct {
-	Accounts   map[string]*Account  `json:"accounts"`
-	Payments   map[string]*Payment  `json:"payments"`
-	Settings   Settings             `json:"settings"`
-	Windows    map[string]time.Time `json:"windows"`
-	LastWindow map[string]time.Time `json:"last_window"`
+	Accounts      map[string]*Account  `json:"accounts"`
+	Payments      map[string]*Payment  `json:"payments"`
+	Settings      Settings             `json:"settings"`
+	Windows       map[string]time.Time `json:"windows"`
+	LastWindow    map[string]time.Time `json:"last_window"`
+	DailyCourtesy map[string]CourtesyRecord `json:"daily_courtesy"`
 }
 
 type Store struct {
@@ -94,6 +109,26 @@ func OpenStore(path string, defPrice, defDays int) (*Store, error) {
 	}
 	if st.S.LastWindow == nil {
 		st.S.LastWindow = map[string]time.Time{}
+	}
+	if st.S.DailyCourtesy == nil {
+		st.S.DailyCourtesy = map[string]CourtesyRecord{}
+	}
+	// Migração aditiva: preserva dispositivos existentes e mantém a capacidade
+	// já utilizada, com padrão de dois para contas antigas sem aparelhos.
+	for _, acc := range st.S.Accounts {
+		if acc.DeviceLimit < 1 {
+			acc.DeviceLimit = 2
+			if len(acc.Devices) > acc.DeviceLimit {
+				acc.DeviceLimit = 3
+			}
+		}
+		for i := range acc.Devices {
+			d := &acc.Devices[i]
+			if d.ID == "" { d.ID = randHex(16) }
+			if d.Status == "" { d.Status = "approved" }
+			if d.Added.IsZero() { d.Added = acc.Created }
+			if d.Status == "approved" && d.Approved.IsZero() { d.Approved = d.Added }
+		}
 	}
 	if st.S.Settings.Tokens == nil {
 		st.S.Settings.Tokens = map[string]string{}
