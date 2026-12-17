@@ -47,9 +47,10 @@
       <p class="hint">Mostra as sessões ativas do Hotspot neste momento. O nome do aparelho depende da informação enviada pelo próprio dispositivo.</p>
       <div id="connectedMsg" class="hint"></div>
       <div class="tw"><table>
-        <thead><tr><th>Cliente / usuário</th><th>Dispositivo</th><th>MAC</th><th>IP</th><th>Conectado há</th><th>Pagamento</th><th>Validade</th></tr></thead>
+        <thead><tr><th>Cliente / usuário</th><th>Dispositivo</th><th>MAC</th><th>IP</th><th>Status</th><th>Conectado há</th><th>Pagamento</th><th>Validade</th></tr></thead>
         <tbody id="connected"></tbody>
       </table></div>
+      <div id="connectedPager" class="row"></div>
     </div>
 
     <div class="card">
@@ -58,6 +59,7 @@
         <thead><tr><th>Usuário</th><th>Nome / contato</th><th>Acesso</th><th>Aparelhos</th><th>Ações</th></tr></thead>
         <tbody id="accs"></tbody>
       </table></div>
+      <div id="accountsPager" class="row"></div>
     </div>
 
     <div class="card">
@@ -75,11 +77,12 @@
       </table></div>
     </div>
     <div class="card">
-      <h2>Últimos pagamentos <span class="hint">(últimos 60 minutos)</span></h2>
+      <h2>Últimos pagamentos <span class="hint">(Pix pendentes expiram da lista após 60 minutos)</span></h2>
       <div class="tw"><table>
         <thead><tr><th>Data</th><th>Usuário</th><th>Valor</th><th>Provedor</th><th>Situação</th></tr></thead>
         <tbody id="pays"></tbody>
       </table></div>
+      <div id="paymentsPager" class="row"></div>
       <p class="hint">“review” = o gateway aprovou, mas valor ou referência não bateram: confira no painel do gateway antes de liberar manualmente.</p>
     </div>
   </section>
