@@ -167,9 +167,10 @@ func (r *RosREST) ListActiveDevices() ([]ActiveDevice, error) {
 			continue
 		}
 		active := activeByMAC[mac]
-		username, uptime := "", ""
+		username, uptime := "", str(host, "uptime")
 		if active != nil {
 			username, uptime = str(active, "user"), str(active, "uptime")
+			if uptime == "" { uptime = str(host, "uptime") }
 		}
 		out = append(out, ActiveDevice{
 			Username: username, MAC: mac, IP: str(host, "address"),
