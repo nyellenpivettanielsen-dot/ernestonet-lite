@@ -110,6 +110,12 @@
       var state = d.status === 'pending' ? ' · aguardando aprovação' : ' · autorizado';
       list.appendChild(el('div', { class: 'dev' },
         el('span', {}, el('strong', {}, label), ' ', el('code', {}, d.mac), d.current ? ' (este aparelho)' : '', el('span',{class:'hint'},state)),
+        el('button', { type: 'button', class: 'sec sm', onclick: async function () {
+          var name = prompt('Nome deste aparelho:', d.name || 'Meu aparelho');
+          if (name === null) return;
+          try { await api('/api/device/add', { id: d.id || deviceIdentity(), name: name }); say('Nome do aparelho atualizado.', true); load(); }
+          catch (e) { say(e.message); }
+        } }, 'Renomear'),
         el('button', { type: 'button', class: 'sec sm', onclick: function () { removeDev(d.mac); } }, 'Remover')));
     });
     if (!me.devices.length) list.appendChild(el('p', { class: 'hint' }, 'Nenhum aparelho cadastrado.'));
