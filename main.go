@@ -698,7 +698,7 @@ func (a *App) apiRegister(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "Esse usuário já existe")
 		return
 	}
-	a.st.S.Accounts[u] = &Account{Username: u, Name: name, Phone: phone, Email: email, Pass: hash, DeviceLimit: 2, Created: time.Now()}
+	a.st.S.Accounts[u] = &Account{Username: u, Name: name, Phone: phone, Email: email, Pass: hash, DeviceLimit: 1, Created: time.Now()}
 	err := a.st.save()
 	a.st.mu.Unlock()
 	if err != nil {
@@ -741,7 +741,7 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 			if err==nil {go a.reconcile()}; return err
 		}
 	}
-	limit:=acc.DeviceLimit; if limit<1 {limit=2}; if limit>3 {limit=3}
+	limit:=acc.DeviceLimit; if limit<1 {limit=1}; if limit>3 {limit=3}
 	approved:=0
 	for _,d:=range acc.Devices {if d.Status==""||d.Status=="approved" {approved++}}
 	if len(acc.Devices)>=3 {a.st.mu.Unlock(); return errLimit}
@@ -1141,9 +1141,12 @@ func grantDailyCourtesy(state *State, username, mac string, now time.Time) int {
 	if err != nil { loc = time.FixedZone("BRT", -3*60*60) }
 	day := now.In(loc).Format("2006-01-02")
 	if state.DailyCourtesy == nil { state.DailyCourtesy = map[string]CourtesyRecord{} }
+	key := username + "|" + day
+	if _, ok := state.DailyCourtesy[key]; ok { return 0 }
+	// Compatibilidade com o formato antigo, antes da migração do histórico.
 	if previous, ok := state.DailyCourtesy[username]; ok && previous.Date == day { return 0 }
 	until := now.Add(10*time.Minute)
-	state.DailyCourtesy[username] = CourtesyRecord{Username:username, Date:day, MAC:mac, Granted:now, Until:until}
+	state.DailyCourtesy[key] = CourtesyRecord{Username:username, Date:day, MAC:mac, Granted:now, Until:until}
 	if state.Windows == nil { state.Windows = map[string]time.Time{} }
 	if state.LastWindow == nil { state.LastWindow = map[string]time.Time{} }
 	state.Windows[mac] = until
