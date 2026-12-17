@@ -125,11 +125,12 @@
         el('button', { type: 'button', class: 'sec sm', onclick: function () { removeDev(d.mac); } }, 'Remover')));
     });
     if (!me.devices.length) list.appendChild(el('p', { class: 'hint' }, 'Nenhum aparelho cadastrado.'));
-    list.appendChild(el('p', { class: 'hint' }, me.devices.filter(function(d){return d.status!=='pending';}).length + ' autorizados; limite ' + (me.limit || 1) + ' de 3.'));
+    list.appendChild(el('p', { class: 'hint' }, me.devices.filter(function(d){return !d.status || d.status === 'approved';}).length + ' autorizados; limite ' + (me.limit || 1) + ' de 3.'));
     $('#addDev').hidden = !!me.known || !me.mac;
     $('#btnPay').disabled = !me.registered;
-    if (!me.registered) $('#priceLine').textContent = me.known ? 'Este aparelho ainda não está autorizado para pagamento e acesso. Aguarde a aprovação do administrador.' : 'Cadastre este aparelho antes de gerar o Pix.';
-    $('#priceLine').textContent = brl(me.price) + ' por ' + me.days + ' dias, em todos os seus aparelhos cadastrados.';
+    $('#priceLine').textContent = !me.registered
+      ? (me.known ? 'Este aparelho ainda não está autorizado para pagamento e acesso. Aguarde a aprovação do administrador.' : 'Cadastre este aparelho antes de gerar o Pix.')
+      : brl(me.price) + ' por ' + me.days + ' dias, em todos os seus aparelhos cadastrados.';
   }
 
   async function removeDev(mac) {
