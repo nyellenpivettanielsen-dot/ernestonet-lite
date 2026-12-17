@@ -603,6 +603,26 @@ func (a *App) adminOnly(h http.HandlerFunc) http.HandlerFunc {
   if a.adminSession(r)==nil { fail(w,401,"faça login como administrador"); return }; h(w,r)
  }
 }
+func (a *App) canManageTargetAccount(r *http.Request, username string) bool {
+	if a.isSuperAdmin(r) {
+		return true
+	}
+	key := strings.ToLower(strings.TrimSpace(username))
+	a.st.mu.Lock()
+	defer a.st.mu.Unlock()
+	acc := a.st.S.Accounts[key]
+	// Conta inexistente segue para o handler responder 404.
+	return acc == nil || acc.Role != "moderator"
+}
+
+func (a *App) requireManageTargetAccount(w http.ResponseWriter, r *http.Request, username string) bool {
+	if !a.canManageTargetAccount(r, username) {
+		fail(w, 403, "somente o administrador principal pode administrar contas de moderadores")
+		return false
+	}
+	return true
+}
+
 func (a *App) superAdminOnly(h http.HandlerFunc) http.HandlerFunc {
  return func(w http.ResponseWriter,r *http.Request) {
   if !a.adminNet(r) { fail(w,403,"acesso administrativo só pela rede interna"); return }
@@ -1393,6 +1413,7 @@ func (a *App) adminBlock(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	if !a.requireManageTargetAccount(w, r, in.Username) { return }
 	a.st.mu.Lock()
 	acc := a.st.S.Accounts[in.Username]
 	if acc != nil {
@@ -1416,6 +1437,7 @@ func (a *App) adminDeviceRemove(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	if !a.requireManageTargetAccount(w, r, in.Username) { return }
 	if err:=a.removeDevice(in.Username,normMAC(in.MAC));err!=nil{fail(w,400,err.Error());return}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -1423,7 +1445,7 @@ func (a *App) adminDeviceRemove(w http.ResponseWriter, r *http.Request) {
 // days > 0 soma dias de acesso (cortesia); days == 0 corta o acesso agora.
 func (a *App) adminDeviceDecision(w http.ResponseWriter,r *http.Request) {
 	var in struct { Username string `json:"username"`; MAC string `json:"mac"`; Approve bool `json:"approve"` }
-	if !readJSON(w,r,&in){return}; mac:=normMAC(in.MAC); if mac=="" {fail(w,400,"MAC inválido");return}
+	if !readJSON(w,r,&in){return}; if !a.requireManageTargetAccount(w,r,in.Username) { return }; mac:=normMAC(in.MAC); if mac=="" {fail(w,400,"MAC inválido");return}
 	a.st.mu.Lock(); acc:=a.st.S.Accounts[in.Username]
 	if acc==nil {a.st.mu.Unlock();fail(w,404,"conta não encontrada");return}
 	oldDevices:=append([]Device(nil),acc.Devices...)
@@ -1455,6 +1477,7 @@ func (a *App) adminDeviceDecision(w http.ResponseWriter,r *http.Request) {
 func (a *App) adminDeviceBlock(w http.ResponseWriter,r *http.Request) {
 	var in struct { Username string `json:"username"`; MAC string `json:"mac"`; Blocked bool `json:"blocked"` }
 	if !readJSON(w,r,&in){return}
+	if !a.requireManageTargetAccount(w, r, in.Username) { return }
 	mac:=normMAC(in.MAC);if mac==""{fail(w,400,"MAC inválido");return}
 	a.st.mu.Lock()
 	acc:=a.st.S.Accounts[in.Username]
@@ -1485,7 +1508,7 @@ func (a *App) adminDeviceBlock(w http.ResponseWriter,r *http.Request) {
 
 func (a *App) adminDeviceLimit(w http.ResponseWriter,r *http.Request) {
 	var in struct {Username string `json:"username"`;Limit int `json:"limit"`}
-	if !readJSON(w,r,&in){return};if in.Limit<1||in.Limit>3{fail(w,400,"O limite deve ser entre 1 e 3.");return}
+	if !readJSON(w,r,&in){return};if !a.requireManageTargetAccount(w, r, in.Username) { return };if in.Limit<1||in.Limit>3{fail(w,400,"O limite deve ser entre 1 e 3.");return}
 	a.st.mu.Lock();acc:=a.st.S.Accounts[in.Username];if acc==nil{a.st.mu.Unlock();fail(w,404,"conta não encontrada");return}
 	n:=0;for _,d:=range acc.Devices{if d.Status==""||d.Status=="approved"{n++}}
 	if in.Limit<n{a.st.mu.Unlock();fail(w,409,"Remova aparelhos autorizados antes de reduzir o limite.");return}
@@ -1504,6 +1527,7 @@ func (a *App) adminGrant(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	if !a.requireManageTargetAccount(w, r, in.Username) { return }
 	if in.Days < 0 || in.Days > 366 {
 		fail(w, 400, "dias inválido")
 		return
@@ -1540,6 +1564,7 @@ func (a *App) adminPassword(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	if !a.requireManageTargetAccount(w, r, in.Username) { return }
 	if len(in.Password) < 8 || len(in.Password) > 72 {
 		fail(w, 400, "A senha precisa ter de 8 a 72 caracteres")
 		return
