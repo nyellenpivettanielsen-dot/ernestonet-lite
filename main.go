@@ -813,6 +813,7 @@ func (a *App) apiMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mac := a.macOf(r)
+	if mac != "" { _ = a.addDevice(u, mac, r.Header.Get("X-Device-ID"), r.Header.Get("X-Device-Name")) }
 	now := time.Now()
 	a.st.mu.Lock()
 	acc := a.st.S.Accounts[u]
