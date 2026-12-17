@@ -835,8 +835,12 @@ func (a *App) apiMe(w http.ResponseWriter, r *http.Request) {
 	acc := a.st.S.Accounts[u]
 	devs := []map[string]any{}
 	registered := false
+	known := false
 	for _, d := range acc.Devices {
-		if d.MAC == mac && (d.Status=="" || d.Status=="approved") { registered=true }
+		if d.MAC == mac {
+			known = true
+			if d.Status=="" || d.Status=="approved" { registered=true }
+		}
 		devs=append(devs,map[string]any{"id":d.ID,"mac":d.MAC,"name":d.Name,"status":d.Status,"added":d.Added,"requested":d.Requested,"approved":d.Approved,"current":d.MAC==mac})
 	}
 	planDays := a.st.S.Settings.PlanDays
@@ -852,7 +856,7 @@ func (a *App) apiMe(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"username": acc.Username, "name": acc.Name, "active": acc.Expiry.After(now),
 		"expiry": acc.Expiry, "devices": devs, "mac": mac, "registered": registered,
-		"max": 3, "limit": acc.DeviceLimit, "price": a.st.S.Settings.PriceCents,
+		"max": 3, "limit": acc.DeviceLimit, "price": a.st.S.Settings.PriceCents, "known":known,
 		"days": planDays, "plan_name": "Plano de " + strconv.Itoa(planDays) + " dias",
 		"days_remaining": daysRemaining, "hours_remaining": hoursRemaining,
 		"remaining_percent": remainingPercent,
