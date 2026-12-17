@@ -825,18 +825,23 @@ func (a *App) apiMe(w http.ResponseWriter, r *http.Request) {
 		if d.MAC == mac && (d.Status=="" || d.Status=="approved") { registered=true }
 		devs=append(devs,map[string]any{"id":d.ID,"mac":d.MAC,"name":d.Name,"status":d.Status,"added":d.Added,"requested":d.Requested,"approved":d.Approved,"current":d.MAC==mac})
 	}
+	planDays := a.st.S.Settings.PlanDays
+	remaining := acc.Expiry.Sub(now)
+	remainingPercent := 0.0
+	if planDays > 0 && remaining > 0 {
+		remainingPercent = float64(remaining) / float64(time.Duration(planDays)*24*time.Hour) * 100
+		if remainingPercent > 100 { remainingPercent = 100 }
+	}
+	daysRemaining := int(remaining.Hours()/24)
+	hoursRemaining := int(remaining.Hours()) % 24
+	if daysRemaining < 0 { daysRemaining = 0 }; if hoursRemaining < 0 { hoursRemaining = 0 }
 	resp := map[string]any{
-		"username":   acc.Username,
-		"name":       acc.Name,
-		"active":     acc.Expiry.After(now),
-		"expiry":     acc.Expiry,
-		"devices":    devs,
-		"mac":        mac,
-		"registered": registered,
-		"max":        3,
-		"limit":      acc.DeviceLimit,
-		"price":      a.st.S.Settings.PriceCents,
-		"days":       a.st.S.Settings.PlanDays,
+		"username": acc.Username, "name": acc.Name, "active": acc.Expiry.After(now),
+		"expiry": acc.Expiry, "devices": devs, "mac": mac, "registered": registered,
+		"max": 3, "limit": acc.DeviceLimit, "price": a.st.S.Settings.PriceCents,
+		"days": planDays, "plan_name": "Plano de " + strconv.Itoa(planDays) + " dias",
+		"days_remaining": daysRemaining, "hours_remaining": hoursRemaining,
+		"remaining_percent": remainingPercent,
 	}
 	a.st.mu.Unlock()
 	writeJSON(w, 200, resp)
