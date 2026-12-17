@@ -953,17 +953,7 @@ func (a *App) apiPay(w http.ResponseWriter, r *http.Request) {
 	a.st.S.Payments[ref] = &Payment{Ref: ref, Provider: prov.Name(), ProviderID: ch.ProviderID, Username: u, MAC: mac,
 		Cents: set.PriceCents, Days: set.PlanDays, Status: "pending", Created: now}
 	if acc := a.st.S.Accounts[u]; acc != nil && !acc.Expiry.After(now) && mac != "" {
-		loc, err := time.LoadLocation("America/Sao_Paulo")
-		if err != nil { loc = time.FixedZone("BRT", -3*60*60) }
-		day := now.In(loc).Format("2006-01-02")
-		old, used := a.st.S.DailyCourtesy[u]
-		if !used || old.Date != day {
-			until := now.Add(10*time.Minute)
-			a.st.S.DailyCourtesy[u] = CourtesyRecord{Username:u, Date:day, MAC:mac, Granted:now, Until:until}
-			a.st.S.Windows[mac] = until
-			a.st.S.LastWindow[mac] = now
-			windowMin = 10
-		}
+		windowMin = grantDailyCourtesy(&a.st.S, u, mac, now)
 	}
 	if err := a.st.save(); err != nil {
 		log.Printf("salvar estado: %v", err)
@@ -1139,6 +1129,21 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 			"days": set.PlanDays, "providers": names},
 		"max_devices": 3, "daily_courtesy": courtesyRecords(a.st.S.DailyCourtesy), "dev": a.dev,
 	})
+}
+
+func grantDailyCourtesy(state *State, username, mac string, now time.Time) int {
+	loc, err := time.LoadLocation("America/Sao_Paulo")
+	if err != nil { loc = time.FixedZone("BRT", -3*60*60) }
+	day := now.In(loc).Format("2006-01-02")
+	if state.DailyCourtesy == nil { state.DailyCourtesy = map[string]CourtesyRecord{} }
+	if previous, ok := state.DailyCourtesy[username]; ok && previous.Date == day { return 0 }
+	until := now.Add(10*time.Minute)
+	state.DailyCourtesy[username] = CourtesyRecord{Username:username, Date:day, MAC:mac, Granted:now, Until:until}
+	if state.Windows == nil { state.Windows = map[string]time.Time{} }
+	if state.LastWindow == nil { state.LastWindow = map[string]time.Time{} }
+	state.Windows[mac] = until
+	state.LastWindow[mac] = now
+	return 10
 }
 
 func courtesyRecords(records map[string]CourtesyRecord) []CourtesyRecord {
