@@ -1235,7 +1235,10 @@ func (a *App) adminDeviceDecision(w http.ResponseWriter,r *http.Request) {
 	found:=false
 	for i:=range acc.Devices {d:=&acc.Devices[i];if d.MAC!=mac||d.Status!="pending"{continue};found=true
 		if in.Approve {n:=0;for _,x:=range acc.Devices{if x.Status==""||x.Status=="approved"{n++}}
-			if n>=acc.DeviceLimit||n>=3 {a.st.mu.Unlock();fail(w,409,"Limite autorizado atingido; aumente o limite antes.");return}
+			if n>=3 {a.st.mu.Unlock();fail(w,409,"Limite máximo de 3 aparelhos atingido.");return}
+			// Aprovar a solicitação também autoriza a vaga correspondente.
+			// O administrador pode ajustar o limite manualmente depois.
+			if n>=acc.DeviceLimit { acc.DeviceLimit=n+1 }
 			d.Status="approved";d.Approved=time.Now()
 		}else{acc.Devices=append(acc.Devices[:i],acc.Devices[i+1:]...)}
 		break
