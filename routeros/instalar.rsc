@@ -56,7 +56,7 @@
 /container envs add name=ernesto key=ADMIN_CIDRS   value=192.168.88.0/24
 # Ajuste o caminho abaixo conforme o disco que você usa (veja /disk print e /file print).
 /container mounts add name=ernesto-data src=ernestonet/data dst=/data
-/container add remote-image=ghcr.io/TROQUE_SEU_USUARIO_GITHUB/ernestonet-lite:latest \
+/container add remote-image=ghcr.io/nyellenpivettanielsen-dot/ernestonet-lite:latest \
     interface=veth-ernesto envlist=ernesto mounts=ernesto-data \
     root-dir=ernestonet/root dns=1.1.1.1 start-on-boot=yes logging=yes
 # Aguarde status=stopped (imagem baixada e extraída), então:
