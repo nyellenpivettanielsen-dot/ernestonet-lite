@@ -93,10 +93,12 @@
       var countdown = el('p', { class: 'hint' }, '');
       st.appendChild(countdown);
       var progress = el('div',{class:'progress'},el('div',{class:'progress-fill'}));
-      progress.firstChild.style.width = Math.max(0,Math.min(100,Number(me.remaining_percent)||0)) + '%';
+      var progressFill = progress.firstChild;
       st.appendChild(progress);
       function tickExpiry() {
         var left = Math.max(0, expiryMs - Date.now());
+        var totalMs = Math.max(1, Number(me.days || 30) * 86400000);
+        progressFill.style.width = Math.max(0, Math.min(100, left / totalMs * 100)) + '%';
         var days = Math.floor(left / 86400000), hours = Math.floor((left % 86400000) / 3600000);
         var mins = Math.floor((left % 3600000) / 60000), secs = Math.floor((left % 60000) / 1000);
         countdown.textContent = left > 0 ? ('Tempo restante: ' + days + 'd ' + hours + 'h ' + mins + 'm ' + secs + 's') : 'Plano vencido. O acesso será bloqueado pelo servidor.';
