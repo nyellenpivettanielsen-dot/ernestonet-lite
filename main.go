@@ -1080,7 +1080,13 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		accs = append(accs, accView{ac.Username, ac.Name, ac.Phone, ac.Email, ac.Blocked,
 			!ac.Blocked && ac.Expiry.After(now), ac.Expiry, devs, ac.DeviceLimit, a.st.S.Settings.PlanDays, ac.Created})
 	}
+	// A tela de pagamentos mostra apenas a janela recente. Os registros antigos
+	// permanecem no state.json para auditoria e conciliação; não são apagados.
+	paymentCutoff := now.Add(-time.Hour)
 	for _, p := range a.st.S.Payments {
+		if p.Created.Before(paymentCutoff) {
+			continue
+		}
 		cp := *p
 		pays = append(pays, &cp)
 	}
@@ -1090,7 +1096,8 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	accountByMAC := make(map[string]*Account)
 	deviceNameByMAC := make(map[string]string)
 	accountByUser := make(map[string]*Account)
-	latestPayment := make(map[string]*Payment)
+	latestApprovedPayment := make(map[string]*Payment)
+	latestPendingPayment := make(map[string]*Payment)
 	for _, ac := range a.st.S.Accounts {
 		accountByUser[ac.Username] = ac
 		for _, d := range ac.Devices {
@@ -1101,8 +1108,15 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, p := range a.st.S.Payments {
-		if old := latestPayment[p.Username]; old == nil || p.Created.After(old.Created) {
-			latestPayment[p.Username] = p
+		switch p.Status {
+		case "approved":
+			if old := latestApprovedPayment[p.Username]; old == nil || p.Created.After(old.Created) {
+				latestApprovedPayment[p.Username] = p
+			}
+		case "pending":
+			if old := latestPendingPayment[p.Username]; old == nil || p.Created.After(old.Created) {
+				latestPendingPayment[p.Username] = p
+			}
 		}
 	}
 	a.st.mu.Unlock()
@@ -1129,17 +1143,18 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 			paymentState, expiry := "Conta não vinculada", time.Time{}
 			if ac != nil {
 				username, customerName, expiry = ac.Username, ac.Name, ac.Expiry
-				lastPay := latestPayment[ac.Username]
+				approvedPay := latestApprovedPayment[ac.Username]
+				pendingPay := latestPendingPayment[ac.Username]
 				switch {
 				case ac.Blocked:
 					paymentState = "Bloqueado"
-				case ac.Expiry.After(now) && lastPay != nil && lastPay.Status == "approved":
-					paymentState = "Pago · em dia"
-				case ac.Expiry.After(now) && lastPay != nil && lastPay.Status == "pending":
-					paymentState = "Acesso ativo · Pix pendente"
+				case ac.Expiry.After(now) && approvedPay != nil:
+					// Uma nova tentativa pendente não desfaz um Pix já aprovado
+					// que sustenta o acesso atualmente válido.
+					paymentState = "Acesso ativo · Pix pago"
 				case ac.Expiry.After(now):
 					paymentState = "Acesso ativo · cortesia"
-				case lastPay != nil && lastPay.Status == "pending":
+				case pendingPay != nil && pendingPay.Created.After(now.Add(-time.Hour)):
 					paymentState = "Pix pendente"
 				default:
 					paymentState = "Vencido"
