@@ -1067,12 +1067,17 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 			paymentState, expiry := "Conta não vinculada", time.Time{}
 			if ac != nil {
 				username, customerName, expiry = ac.Username, ac.Name, ac.Expiry
+				lastPay := latestPayment[ac.Username]
 				switch {
 				case ac.Blocked:
 					paymentState = "Bloqueado"
+				case ac.Expiry.After(now) && lastPay != nil && lastPay.Status == "approved":
+					paymentState = "Pago · em dia"
+				case ac.Expiry.After(now) && lastPay != nil && lastPay.Status == "pending":
+					paymentState = "Acesso ativo · Pix pendente"
 				case ac.Expiry.After(now):
-					paymentState = "Em dia"
-				case latestPayment[ac.Username] != nil && latestPayment[ac.Username].Status == "pending":
+					paymentState = "Acesso ativo · cortesia"
+				case lastPay != nil && lastPay.Status == "pending":
 					paymentState = "Pix pendente"
 				default:
 					paymentState = "Vencido"
