@@ -81,6 +81,27 @@
     if (document.activeElement !== $('#sprice')) $('#sprice').value = (o.settings.price / 100).toFixed(2).replace('.', ',');
     $('#tokState').textContent = o.settings.has_token ? '(configurado)' : '(NÃO configurado)';
 
+    var connected = o.connected_devices || [];
+    $('#connectedCount').textContent = '(' + connected.length + ')';
+    $('#connectedMsg').textContent = o.connected_error || '';
+    var ctb = $('#connected');
+    ctb.replaceChildren();
+    connected.forEach(function (d) {
+      var paymentClass = d.payment_status === 'Em dia' ? 'on'
+        : d.payment_status === 'Bloqueado' ? 'off' : '';
+      ctb.appendChild(el('tr', {},
+        el('td', {}, el('strong', {}, d.name), el('br'), el('span', { class: 'hint' }, d.username)),
+        el('td', {}, d.device_name),
+        el('td', {}, el('code', {}, d.mac)),
+        el('td', {}, d.ip || '—'),
+        el('td', {}, d.uptime || '—'),
+        el('td', {}, el('span', { class: 'pill ' + paymentClass }, d.payment_status)),
+        el('td', {}, fmt(d.expiry))));
+    });
+    if (!connected.length && !o.connected_error) {
+      ctb.appendChild(el('tr', {}, el('td', { colspan: '7', class: 'hint' }, 'Nenhum dispositivo conectado neste momento.')));
+    }
+
     $('#count').textContent = '(' + o.accounts.length + ')';
     var tb = $('#accs');
     tb.replaceChildren();
