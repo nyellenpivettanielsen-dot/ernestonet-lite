@@ -740,9 +740,9 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	}
 	for i:=range acc.Devices {
 		d:=&acc.Devices[i]
-		if (id!="" && d.ID==id) || d.MAC==mac {
-			changed := d.MAC != mac || (name != "" && d.Name != name)
-			d.MAC=mac; if name!="" {d.Name=name}
+		if d.MAC==mac {
+			changed := name != "" && d.Name != name
+			if name!="" {d.Name=name}
 			if d.Status=="" {d.Status="approved"; changed=true}
 			if !changed { a.st.mu.Unlock(); return nil }
 			err:=a.st.save(); a.st.mu.Unlock()
@@ -755,6 +755,9 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	if len(acc.Devices)>=3 {a.st.mu.Unlock(); return errLimit}
 	status:="pending"; approvedAt:=time.Time{}
 	if approved<limit {status="approved"; approvedAt=now}
+	// O identificador do navegador é controlável pelo cliente; nunca permite
+	// transferir a autorização de um MAC para outro.
+	for _, d := range acc.Devices { if id!="" && d.ID==id && d.MAC!=mac { id="" ; break } }
 	if id=="" {id=randHex(16)}
 	acc.Devices=append(acc.Devices,Device{ID:id,MAC:mac,Name:name,Status:status,Added:now,Requested:now,Approved:approvedAt})
 	err:=a.st.save(); a.st.mu.Unlock()
@@ -1226,7 +1229,7 @@ func (a *App) adminDeviceDecision(w http.ResponseWriter,r *http.Request) {
 		break
 	}
 	if found {_=a.st.save()};a.st.mu.Unlock()
-	if !found {fail(w,404,"solicitação não encontrada");return};if in.Approve {go a.reconcile()}
+	if !found {fail(w,404,"solicitação não encontrada");return};go a.reconcile()
 	writeJSON(w,200,map[string]bool{"ok":true})
 }
 
