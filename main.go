@@ -1238,7 +1238,7 @@ func connectedPaymentStatus(ac *Account, approvedPay, pendingPay *Payment, now t
 		return "Acesso ativo · Pix pago"
 	case ac.Expiry.After(now):
 		return "Acesso ativo · cortesia"
-	case paymentWithinRecentWindow(pendingPay, now):
+	case pendingPay != nil && pendingPay.Status == "pending" && !pendingPay.Created.Before(now.Add(-time.Hour)) && !pendingPay.Created.After(now):
 		return "Pix pendente"
 	default:
 		return "Vencido"
