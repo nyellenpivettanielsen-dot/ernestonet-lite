@@ -1082,7 +1082,6 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	// A tela de pagamentos mostra apenas a janela recente. Os registros antigos
 	// permanecem no state.json para auditoria e conciliação; não são apagados.
-	paymentCutoff := now.Add(-time.Hour)
 	for _, p := range a.st.S.Payments {
 		if !paymentWithinRecentWindow(p, now) {
 			continue
