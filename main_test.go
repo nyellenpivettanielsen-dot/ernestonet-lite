@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"net/http/httptest"
 	"strings"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -208,4 +209,23 @@ func TestLegacyCourtesyRecordMigratesWithoutLoss(t *testing.T) {
 	if _,ok:=st.S.DailyCourtesy["cliente|2026-12-17"];!ok{t.Fatalf("legacy courtesy record missing: %#v",st.S.DailyCourtesy)}
 	reloaded,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
 	if _,ok:=reloaded.S.DailyCourtesy["cliente|2026-12-17"];!ok{t.Fatal("courtesy migration was not persisted")}
+}
+
+
+func TestAdminCanBlockAndUnblockIndividualDevice(t *testing.T) {
+	st,err:=OpenStore(filepath.Join(t.TempDir(),"state.json"),1500,30);if err!=nil{t.Fatal(err)}
+	st.S.Accounts["cliente"]=&Account{Username:"cliente",DeviceLimit:1,Devices:[]Device{{MAC:"AA:BB:CC:00:00:01",Status:"approved"}}}
+	a:=&App{st:st,rt:NewMockRouter()}
+	call:=func(blocked bool) int {
+		body:=`{"username":"cliente","mac":"AA:BB:CC:00:00:01","blocked":`+strconv.FormatBool(blocked)+`}`
+		req:=httptest.NewRequest("POST","/admin/api/device/block",strings.NewReader(body))
+		req.Header.Set("X-Requested-With","fetch")
+		rec:=httptest.NewRecorder()
+		a.adminDeviceBlock(rec,req)
+		return rec.Code
+	}
+	if code:=call(true);code!=200{t.Fatalf("block status=%d",code)}
+	if st.S.Accounts["cliente"].Devices[0].Status!="blocked"{t.Fatal("device was not blocked")}
+	if code:=call(false);code!=200{t.Fatalf("unblock status=%d",code)}
+	if st.S.Accounts["cliente"].Devices[0].Status!="approved"{t.Fatal("device was not unblocked")}
 }
