@@ -20,10 +20,19 @@ type Binding struct {
 	Comment string
 }
 
+type ActiveDevice struct {
+	Username string
+	MAC      string
+	IP       string
+	HostName string
+	Uptime   string
+}
+
 // Router é a única parte que conversa com o RouterOS.
 type Router interface {
 	MACFor(ip string) (string, error)
 	ListBindings() ([]Binding, error)
+	ListActiveDevices() ([]ActiveDevice, error)
 	AddBinding(mac, comment string) error
 	RemoveBinding(id string) error
 	Kick(mac string)
@@ -121,6 +130,38 @@ func (r *RosREST) MACFor(ip string) (string, error) {
 	return "", fmt.Errorf("MAC não encontrado para o IP %s", ip)
 }
 
+// ListActiveDevices lê as sessões autenticadas do Hotspot e tenta obter o nome
+// anunciado pelo aparelho na concessão DHCP. O nome pode não existir.
+func (r *RosREST) ListActiveDevices() ([]ActiveDevice, error) {
+	rows, err := r.list("/ip/hotspot/active")
+	if err != nil {
+		return nil, err
+	}
+	leases, _ := r.list("/ip/dhcp-server/lease")
+	names := make(map[string]string, len(leases))
+	for _, lease := range leases {
+		mac := normMAC(str(lease, "mac-address"))
+		if mac != "" {
+			names[mac] = str(lease, "host-name")
+		}
+	}
+	out := make([]ActiveDevice, 0, len(rows))
+	for _, row := range rows {
+		mac := normMAC(str(row, "mac-address"))
+		if mac == "" {
+			continue
+		}
+		out = append(out, ActiveDevice{
+			Username: str(row, "user"),
+			MAC: mac,
+			IP: str(row, "address"),
+			HostName: names[mac],
+			Uptime: str(row, "uptime"),
+		})
+	}
+	return out, nil
+}
+
 func (r *RosREST) ListBindings() ([]Binding, error) {
 	rows, err := r.list("/ip/hotspot/ip-binding")
 	if err != nil {
@@ -185,6 +226,10 @@ func (m *MockRouter) ListBindings() ([]Binding, error) {
 		out = append(out, b)
 	}
 	return out, nil
+}
+
+func (m *MockRouter) ListActiveDevices() ([]ActiveDevice, error) {
+	return []ActiveDevice{}, nil
 }
 
 func (m *MockRouter) AddBinding(mac, comment string) error {
