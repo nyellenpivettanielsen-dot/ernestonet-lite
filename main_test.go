@@ -473,6 +473,7 @@ func TestModeratorAccountMutationReturnsForbidden(t *testing.T) {
 	}
 	body := `{"username":"alvo","blocked":true}`
 	req := httptest.NewRequest("POST", "/admin/api/block", strings.NewReader(body))
+	req.Header.Set("X-Requested-With", "fetch")
 	req.RemoteAddr = "192.168.88.10:12345"
 	req.AddCookie(&http.Cookie{Name: "ernesto_a", Value: "moderator-token"})
 	rec := httptest.NewRecorder()
