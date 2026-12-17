@@ -244,6 +244,19 @@
     } catch (e) { say(e.message); }
   });
   $('#btnPay').addEventListener('click', pay);
+  $('#btnDeleteAccount').addEventListener('click', async function () {
+    var warning = 'Você tem certeza que deseja excluir sua conta?\\n\\nA exclusão é irreversível. Será necessário criar uma nova conta e você perderá todos os benefícios e qualquer plano que esteja ativo.';
+    if (!confirm(warning)) return;
+    var btn = $('#btnDeleteAccount'); btn.disabled = true;
+    try {
+      await api('/api/account/delete', {});
+      clearInterval(pollTimer);
+      clearInterval(window.ernestoExpiryTimer);
+      say('Sua conta foi excluída.', true);
+      showAuth();
+    } catch (e) { say(e.message); btn.disabled = false; }
+  });
+
   $('#btnOut').addEventListener('click', async function () {
     clearInterval(pollTimer);
     try { await api('/api/logout', {}); } catch (e) { /* ignora */ }

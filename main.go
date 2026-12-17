@@ -670,6 +670,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/register", method("POST", a.apiRegister))
 	mux.HandleFunc("/api/login", method("POST", a.apiLogin))
 	mux.HandleFunc("/api/logout", method("POST", a.apiLogout))
+	mux.HandleFunc("/api/account/delete", method("POST", a.apiAccountDelete))
 	mux.HandleFunc("/api/me", method("GET", a.apiMe))
 	mux.HandleFunc("/api/device/add", method("POST", a.apiDeviceAdd))
 	mux.HandleFunc("/api/device/rename", method("POST", a.apiDeviceRename))
@@ -691,6 +692,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/admin/api/test", method("POST", a.adminOnly(a.adminTest)))
 	mux.HandleFunc("/admin/api/backup", method("GET", a.superAdminOnly(a.adminBackup)))
 	mux.HandleFunc("/admin/api/promote", method("POST", a.superAdminOnly(a.adminPromote)))
+	mux.HandleFunc("/admin/api/account/delete", method("POST", a.adminOnly(a.adminDeleteAccount)))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -900,6 +902,71 @@ func (a *App) apiLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	a.rl.reset(key)
 	a.afterLogin(w, r, u)
+}
+
+// apiAccountDelete permite ao próprio cliente encerrar sua conta após confirmação explícita no painel.
+func (a *App) apiAccountDelete(w http.ResponseWriter, r *http.Request) {
+	var in struct{}
+	if !readJSON(w, r, &in) { return }
+	u := a.userFrom(r)
+	if u == "" { fail(w, 401, "faça login novamente"); return }
+	if err := a.deleteAccount(u); err != nil { fail(w, 500, err.Error()); return }
+	a.dropSession(r, w, "ernesto_s")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// deleteAccount remove a conta, pagamentos, benefícios temporários e sessões.
+// A reconciliação remove os vínculos de acesso do MikroTik.
+func (a *App) deleteAccount(username string) error {
+	username = strings.ToLower(strings.TrimSpace(username))
+	a.st.mu.Lock()
+	acc := a.st.S.Accounts[username]
+	if acc == nil { a.st.mu.Unlock(); return errors.New("conta não encontrada") }
+	oldAccounts := make(map[string]*Account, len(a.st.S.Accounts))
+	for k, v := range a.st.S.Accounts { oldAccounts[k] = v }
+	oldPayments := make(map[string]*Payment, len(a.st.S.Payments))
+	for k, v := range a.st.S.Payments { oldPayments[k] = v }
+	oldWindows := make(map[string]time.Time, len(a.st.S.Windows))
+	for k, v := range a.st.S.Windows { oldWindows[k] = v }
+	oldLastWindow := make(map[string]time.Time, len(a.st.S.LastWindow))
+	for k, v := range a.st.S.LastWindow { oldLastWindow[k] = v }
+	oldDaily := make(map[string]CourtesyRecord, len(a.st.S.DailyCourtesy))
+	for k, v := range a.st.S.DailyCourtesy { oldDaily[k] = v }
+	devices := append([]Device(nil), acc.Devices...)
+	delete(a.st.S.Accounts, username)
+	for ref, p := range a.st.S.Payments { if p.Username == username { delete(a.st.S.Payments, ref) } }
+	for _, d := range devices { delete(a.st.S.Windows, normMAC(d.MAC)); delete(a.st.S.LastWindow, normMAC(d.MAC)) }
+	for key, record := range a.st.S.DailyCourtesy {
+		if key == username || record.Username == username { delete(a.st.S.DailyCourtesy, key) }
+	}
+	if err := a.st.save(); err != nil {
+		a.st.S.Accounts = oldAccounts
+		a.st.S.Payments = oldPayments
+		a.st.S.Windows = oldWindows
+		a.st.S.LastWindow = oldLastWindow
+		a.st.S.DailyCourtesy = oldDaily
+		a.st.mu.Unlock()
+		return errors.New("não foi possível salvar a exclusão da conta")
+	}
+	a.st.mu.Unlock()
+	a.smu.Lock()
+	for token, sess := range a.sessions { if sess.user == username { delete(a.sessions, token) } }
+	a.smu.Unlock()
+	go a.reconcile()
+	return nil
+}
+
+func (a *App) adminDeleteAccount(w http.ResponseWriter, r *http.Request) {
+	var in struct { Username string `json:"username"` }
+	if !readJSON(w, r, &in) { return }
+	u := strings.ToLower(strings.TrimSpace(in.Username))
+	if u == "" { fail(w, 400, "cliente inválido"); return }
+	if !a.requireManageTargetAccount(w, r, u) { return }
+	if err := a.deleteAccount(u); err != nil {
+		if err.Error() == "conta não encontrada" { fail(w, 404, err.Error()) } else { fail(w, 500, err.Error()) }
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) apiLogout(w http.ResponseWriter, r *http.Request) {

@@ -61,3 +61,7 @@ main.wide>h1{font-size:clamp(1.35rem,2.2vw,1.8rem);font-weight:750;letter-spacin
 #panel .row{row-gap:9px}
 @media(max-width:850px){.dashboard-summary{grid-template-columns:repeat(2,minmax(0,1fr))}main.wide{padding:16px}}
 @media(max-width:520px){.dashboard-summary{gap:8px}.summary-card{padding:13px}.summary-card strong{font-size:1.5rem}#panel>.card{padding:13px}#panel .row>button{flex:1 1 auto}.site-footer{padding:16px 14px 20px}}
+
+/* Ação de promover a moderador: destaque dourado. */
+#panel button.moderator-btn{background:#c99a24;color:#211700;border:1px solid #a77a10}
+#panel button.moderator-btn:hover:not(:disabled){filter:brightness(1.06)}

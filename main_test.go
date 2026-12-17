@@ -485,3 +485,31 @@ func TestModeratorAccountMutationReturnsForbidden(t *testing.T) {
 		t.Fatal("forbidden mutation changed target account")
 	}
 }
+
+
+func TestDeleteAccountRemovesPlanPaymentsCourtesyAndSessions(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	now := time.Now()
+	st.S.Accounts["cliente"] = &Account{Username:"cliente", Expiry:now.Add(30*24*time.Hour), Devices:[]Device{{MAC:"AA:BB:CC:00:00:01", Status:"approved"}}}
+	st.S.Payments["pay-1"] = &Payment{Ref:"pay-1", Username:"cliente", Status:"pending"}
+	st.S.Payments["pay-2"] = &Payment{Ref:"pay-2", Username:"outro", Status:"approved"}
+	st.S.Windows["AA:BB:CC:00:00:01"] = now.Add(10*time.Minute)
+	st.S.LastWindow["AA:BB:CC:00:00:01"] = now
+	st.S.DailyCourtesy["cliente|2026-12-17"] = CourtesyRecord{Username:"cliente", Date:"2026-12-17"}
+	a := &App{st:st, rt:NewMockRouter(), sessions:map[string]*session{"user-token":{user:"cliente",admin:false,exp:now.Add(time.Hour)}}}
+	if err := a.deleteAccount("cliente"); err != nil { t.Fatal(err) }
+	if st.S.Accounts["cliente"] != nil { t.Fatal("account still exists") }
+	if st.S.Payments["pay-1"] != nil || st.S.Payments["pay-2"] == nil { t.Fatal("account payments were not selectively removed") }
+	if _, ok := st.S.Windows["AA:BB:CC:00:00:01"]; ok { t.Fatal("courtesy window remains") }
+	if _, ok := st.S.LastWindow["AA:BB:CC:00:00:01"]; ok { t.Fatal("last courtesy timestamp remains") }
+	if len(st.S.DailyCourtesy) != 0 { t.Fatal("daily courtesy history remains") }
+	if _, ok := a.sessions["user-token"]; ok { t.Fatal("account session remains valid") }
+}
+
+func TestDeleteAccountRejectsMissingAccount(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	a := &App{st:st, rt:NewMockRouter(), sessions:map[string]*session{}}
+	if err := a.deleteAccount("inexistente"); err == nil { t.Fatal("expected missing account error") }
+}
