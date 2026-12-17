@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -157,4 +159,23 @@ func TestBrowserIDCannotTransferDeviceAuthorization(t *testing.T) {
 	if devices[0].MAC!="AA:BB:CC:00:00:01" || devices[0].Status!="approved"{t.Fatalf("original authorization changed: %#v",devices[0])}
 	if devices[1].MAC!="AA:BB:CC:00:00:02" || devices[1].Status!="pending"{t.Fatalf("new MAC must remain pending: %#v",devices[1])}
 	if devices[0].ID==devices[1].ID{t.Fatal("browser-supplied ID must not be reused for a different MAC")}
+}
+
+
+func TestAdminApprovalGrantsRequestedDeviceSlot(t *testing.T) {
+	st,err:=OpenStore(filepath.Join(t.TempDir(),"state.json"),1500,30);if err!=nil{t.Fatal(err)}
+	st.S.Accounts["cliente"]=&Account{Username:"cliente",DeviceLimit:1,Devices:[]Device{
+		{ID:"one",MAC:"AA:BB:CC:00:00:01",Status:"approved"},
+		{ID:"two",MAC:"AA:BB:CC:00:00:02",Status:"pending"},
+	}}
+	a:=&App{st:st,rt:NewMockRouter()}
+	body:=`{"username":"cliente","mac":"AA:BB:CC:00:00:02","approve":true}`
+	req:=httptest.NewRequest("POST","/admin/api/device/decision",strings.NewReader(body))
+	req.Header.Set("X-Requested-With","fetch")
+	rec:=httptest.NewRecorder()
+	a.adminDeviceDecision(rec,req)
+	if rec.Code!=200{t.Fatalf("approval status=%d body=%s",rec.Code,rec.Body.String())}
+	acc:=st.S.Accounts["cliente"]
+	if acc.DeviceLimit!=2{t.Fatalf("limit after approval=%d, want 2",acc.DeviceLimit)}
+	if acc.Devices[1].Status!="approved"{t.Fatalf("device status=%s, want approved",acc.Devices[1].Status)}
 }
