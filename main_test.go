@@ -86,3 +86,30 @@ func TestTLSConfigAcceptsMountedFiles(t *testing.T) {
  if err != nil { t.Fatalf("arquivos montados deveriam ser aceitos: %v", err) }
  if cfg.TLSAddr != ":8443" || cfg.TLSCertFile != cert || cfg.TLSKeyFile != key { t.Fatalf("configuração TLS inesperada: %+v", cfg) }
 }
+
+
+func TestDeviceApprovalDefaultsToTwoAndCapsAtThree(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	st.S.Accounts["cliente"] = &Account{Username:"cliente", DeviceLimit:2}
+	a := &App{st:st, rt:NewMockRouter()}
+	macs := []string{"AA:BB:CC:00:00:01","AA:BB:CC:00:00:02","AA:BB:CC:00:00:03"}
+	for i, mac := range macs {
+		if err := a.addDevice("cliente",mac,"device-"+string(rune('1'+i)),"Aparelho"); err != nil { t.Fatalf("add device %d: %v",i+1,err) }
+	}
+	acc:=st.S.Accounts["cliente"]
+	if len(acc.Devices)!=3 {t.Fatalf("got %d devices, want 3",len(acc.Devices))}
+	if acc.Devices[0].Status!="approved" || acc.Devices[1].Status!="approved" {t.Fatalf("first two devices must be approved: %#v",acc.Devices)}
+	if acc.Devices[2].Status!="pending" {t.Fatalf("third device must wait for approval, got %q",acc.Devices[2].Status)}
+	if err:=a.addDevice("cliente","AA:BB:CC:00:00:04","device-4","Quarto"); err!=errLimit {t.Fatalf("fourth device error=%v, want errLimit",err)}
+}
+
+func TestLegacyDevicesArePreservedDuringMigration(t *testing.T) {
+	path:=filepath.Join(t.TempDir(),"state.json")
+	legacy:=`{"accounts":{"cliente":{"username":"cliente","devices":[{"mac":"AA:BB:CC:00:00:01"},{"mac":"AA:BB:CC:00:00:02"}]}}}`
+	if err:=os.WriteFile(path,[]byte(legacy),0600);err!=nil{t.Fatal(err)}
+	st,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
+	acc:=st.S.Accounts["cliente"]
+	if acc.DeviceLimit!=2 {t.Fatalf("legacy limit=%d, want 2",acc.DeviceLimit)}
+	if len(acc.Devices)!=2 || acc.Devices[0].Status!="approved" || acc.Devices[1].Status!="approved" {t.Fatalf("legacy devices not preserved: %#v",acc.Devices)}
+}
