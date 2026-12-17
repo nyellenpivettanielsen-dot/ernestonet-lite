@@ -111,7 +111,11 @@
       var devs = el('div', {});
       a.devices.forEach(function (d) {
         devs.appendChild(el('div', {}, el('strong', {}, d.name || 'Aparelho sem nome'), ' ',
-          el('code', {}, d.mac), ' ', el('span',{class:'hint'},d.status==='pending'?'(aguardando aprovação)':(connectedMACs[String(d.mac||'').toUpperCase()]?'(conectado)':'(desconectado)')), ' ',
+          el('code', {}, d.mac), ' ', el('span',{class:'hint'},d.status==='pending'?'(aguardando aprovação)':d.status==='blocked'?'(bloqueado)':(connectedMACs[String(d.mac||'').toUpperCase()]?'(conectado)':'(desconectado)')), ' ',
+          d.status !== 'pending' ? el('button', { type: 'button', class: 'sec sm', onclick: function () {
+            var block = d.status !== 'blocked';
+            run(function () { return api('/admin/api/device/block', { username: a.username, mac: d.mac, blocked: block }); }, block ? 'Aparelho bloqueado.' : 'Aparelho desbloqueado.');
+          } }, d.status === 'blocked' ? 'Desbloquear' : 'Bloquear') : null,
           el('button', { type: 'button', class: 'sec sm', title: 'Remover aparelho', onclick: function () {
             if (confirm('Remover ' + d.mac + ' de ' + a.username + '?')) run(function () { return api('/admin/api/device/remove', { username: a.username, mac: d.mac }); });
           } }, '✕')));
