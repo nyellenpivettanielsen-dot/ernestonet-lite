@@ -89,10 +89,10 @@ func TestTLSConfigAcceptsMountedFiles(t *testing.T) {
 }
 
 
-func TestDeviceApprovalDefaultsToTwoAndCapsAtThree(t *testing.T) {
+func TestDeviceApprovalDefaultsToOneAndCapsAtThree(t *testing.T) {
 	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
 	if err != nil { t.Fatal(err) }
-	st.S.Accounts["cliente"] = &Account{Username:"cliente", DeviceLimit:2}
+	st.S.Accounts["cliente"] = &Account{Username:"cliente", DeviceLimit:1}
 	a := &App{st:st, rt:NewMockRouter()}
 	macs := []string{"AA:BB:CC:00:00:01","AA:BB:CC:00:00:02","AA:BB:CC:00:00:03"}
 	for i, mac := range macs {
@@ -100,8 +100,8 @@ func TestDeviceApprovalDefaultsToTwoAndCapsAtThree(t *testing.T) {
 	}
 	acc:=st.S.Accounts["cliente"]
 	if len(acc.Devices)!=3 {t.Fatalf("got %d devices, want 3",len(acc.Devices))}
-	if acc.Devices[0].Status!="approved" || acc.Devices[1].Status!="approved" {t.Fatalf("first two devices must be approved: %#v",acc.Devices)}
-	if acc.Devices[2].Status!="pending" {t.Fatalf("third device must wait for approval, got %q",acc.Devices[2].Status)}
+	if acc.Devices[0].Status!="approved" {t.Fatalf("first device must be approved: %#v",acc.Devices)}
+	if acc.Devices[1].Status!="pending" || acc.Devices[2].Status!="pending" {t.Fatalf("second and third devices must wait for approval: %#v",acc.Devices)}
 	if err:=a.addDevice("cliente","AA:BB:CC:00:00:04","device-4","Quarto"); err!=errLimit {t.Fatalf("fourth device error=%v, want errLimit",err)}
 }
 
@@ -124,5 +124,23 @@ func TestDailyCourtesyOncePerBrasiliaDay(t *testing.T) {
 	if !state.Windows["AA:BB:CC:00:00:02"].IsZero(){t.Fatal("second MAC must not receive a renewed courtesy window")}
 	nextDay:=first.Add(24*time.Hour)
 	if got:=grantDailyCourtesy(state,"cliente","AA:BB:CC:00:00:02",nextDay);got!=10{t.Fatalf("next-day courtesy=%d, want 10",got)}
-	if state.DailyCourtesy["cliente"].Date!="2026-12-18"{t.Fatalf("stored local date=%s",state.DailyCourtesy["cliente"].Date)}
+	if state.DailyCourtesy["cliente|2026-12-18"].Date!="2026-12-18"{t.Fatalf("next-day record missing: %#v",state.DailyCourtesy)}
+}
+
+
+func TestLegacyAccountWithoutDevicesDefaultsToOne(t *testing.T) {
+	path:=filepath.Join(t.TempDir(),"state.json")
+	legacy:=`{"accounts":{"cliente":{"username":"cliente","devices":[]}}}`
+	if err:=os.WriteFile(path,[]byte(legacy),0600);err!=nil{t.Fatal(err)}
+	st,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
+	if got:=st.S.Accounts["cliente"].DeviceLimit;got!=1{t.Fatalf("legacy empty account limit=%d, want 1",got)}
+}
+
+func TestDailyCourtesyHistoryKeepsMultipleDays(t *testing.T) {
+	state:=&State{}
+	day1:=time.Date(2026,12,17,12,0,0,0,time.FixedZone("BRT",-3*60*60))
+	day2:=day1.Add(24*time.Hour)
+	grantDailyCourtesy(state,"cliente","AA:BB:CC:00:00:01",day1)
+	grantDailyCourtesy(state,"cliente","AA:BB:CC:00:00:02",day2)
+	if len(state.DailyCourtesy)!=2{t.Fatalf("history has %d records, want 2",len(state.DailyCourtesy))}
 }
