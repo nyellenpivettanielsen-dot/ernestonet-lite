@@ -182,11 +182,11 @@
           if (lim === null) return;
           run(function () { return api('/admin/api/device/limit', { username: a.username, limit: parseInt(lim,10) }); });
         } }, 'Limite'),
-        el('button', { type: 'button', class: 'sec sm', onclick: function () {
-          var p = prompt('Nova senha para ' + a.username + ' (mínimo 8 caracteres):');
-          if (!p) return;
-          run(function () { return api('/admin/api/password', { username: a.username, password: p }); });
-        } }, 'Senha'));
+        el('button', { type: 'button', class: 'sec sm danger', onclick: function () {
+          var confirmation = 'Excluir definitivamente o cliente ' + a.username + '? O acesso será cortado, aparelhos serão desconectados e cobranças pendentes canceladas. O histórico de pagamentos será preservado.';
+          if (!confirm(confirmation)) return;
+          run(function () { return api('/admin/api/account/delete', { username: a.username }); }, 'Cliente excluído e acessos removidos.');
+        } }, 'Excluir'));
       return el('tr', {},
         el('td', {}, el('strong', {}, a.username)),
         el('td', {}, a.name, el('br'), el('span', { class: 'hint' }, a.phone + ' · ' + a.email)),
