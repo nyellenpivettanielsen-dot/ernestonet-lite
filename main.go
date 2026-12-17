@@ -855,13 +855,19 @@ func (a *App) apiDeviceAdd(w http.ResponseWriter, r *http.Request) {
 	mac:=a.macOf(r); if mac=="" {fail(w,400,"Não consegui identificar este aparelho");return}
 	if err:=a.addDevice(u,mac,in.ID,in.Name); err!=nil {
 		if errors.Is(err, errLimit) {
-			fail(w, 409, "Limite de "+strconv.Itoa(a.cfg.MaxDevices)+" aparelhos. Remova um antes de cadastrar este.")
+			fail(w, 409, "Limite de 3 aparelhos atingido. Remova um antes de cadastrar outro.")
 			return
 		}
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]string{"status":"solicitado"})
+	status := "pending"
+	a.st.mu.Lock()
+	if acc:=a.st.S.Accounts[u]; acc!=nil {
+		for _,d:=range acc.Devices { if d.MAC==mac { status=d.Status; if status=="" {status="approved"}; break } }
+	}
+	a.st.mu.Unlock()
+	writeJSON(w, 200, map[string]string{"status":status})
 }
 
 func (a *App) apiDeviceRemove(w http.ResponseWriter, r *http.Request) {
