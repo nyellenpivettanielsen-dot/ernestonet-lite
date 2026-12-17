@@ -397,7 +397,7 @@ func (a *App) pollPayments() {
 		}
 		switch ps.State {
 		case "approved":
-			if ps.Cents != j.cents || ps.Ref != j.ref || (ps.Currency != "" && ps.Currency != "BRL") {
+			if ps.Cents != j.cents || ps.Ref != j.ref || ps.Currency != "BRL" {
 				log.Printf("pagamento %s divergente (valor/referência/moeda): marcado para revisão", j.ref)
 				a.setStatus(j.ref, "review")
 				continue
@@ -421,7 +421,9 @@ func (a *App) setStatus(ref, status string) {
 func (a *App) approve(ref string) {
 	a.st.mu.Lock()
 	p := a.st.S.Payments[ref]
-	if p == nil || p.Status == "approved" {
+	// Só uma cobrança ainda pendente pode conceder acesso. Isso impede
+	// que uma atualização atrasada sobrescreva estados failed/review.
+	if p == nil || p.Status != "pending" {
 		a.st.mu.Unlock()
 		return
 	}
@@ -1313,7 +1315,9 @@ func (a *App) adminTest(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	msg, err := prov.Test(ctx, tok)
 	if err != nil {
-		fail(w, 502, err.Error())
+		// Não devolve detalhes crus da API do provedor para o navegador.
+		log.Printf("teste Mercado Pago: %v", err)
+		fail(w, 502, "Não foi possível validar o Access Token. Confira a credencial e tente novamente.")
 		return
 	}
 	writeJSON(w, 200, map[string]string{"message": msg})
