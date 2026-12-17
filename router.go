@@ -130,12 +130,20 @@ func (r *RosREST) MACFor(ip string) (string, error) {
 	return "", fmt.Errorf("MAC não encontrado para o IP %s", ip)
 }
 
-// ListActiveDevices lê as sessões autenticadas do Hotspot e tenta obter o nome
-// anunciado pelo aparelho na concessão DHCP. O nome pode não existir.
+// ListActiveDevices lê os hosts atualmente presentes no Hotspot. Isso inclui
+// aparelhos liberados por ip-binding bypassed, que podem não aparecer em
+// /ip/hotspot/active. O nome vem da concessão DHCP, quando anunciado.
 func (r *RosREST) ListActiveDevices() ([]ActiveDevice, error) {
-	rows, err := r.list("/ip/hotspot/active")
+	hosts, err := r.list("/ip/hotspot/host")
 	if err != nil {
 		return nil, err
+	}
+	activeRows, _ := r.list("/ip/hotspot/active")
+	activeByMAC := make(map[string]map[string]any, len(activeRows))
+	for _, row := range activeRows {
+		if mac := normMAC(str(row, "mac-address")); mac != "" {
+			activeByMAC[mac] = row
+		}
 	}
 	leases, _ := r.list("/ip/dhcp-server/lease")
 	names := make(map[string]string, len(leases))
@@ -145,18 +153,25 @@ func (r *RosREST) ListActiveDevices() ([]ActiveDevice, error) {
 			names[mac] = str(lease, "host-name")
 		}
 	}
-	out := make([]ActiveDevice, 0, len(rows))
-	for _, row := range rows {
-		mac := normMAC(str(row, "mac-address"))
+	out := make([]ActiveDevice, 0, len(hosts))
+	for _, host := range hosts {
+		mac := normMAC(str(host, "mac-address"))
 		if mac == "" {
 			continue
 		}
+		authorized := strings.EqualFold(str(host, "authorized"), "true")
+		bypassed := strings.EqualFold(str(host, "bypassed"), "true")
+		if !authorized && !bypassed {
+			continue
+		}
+		active := activeByMAC[mac]
+		username, uptime := "", ""
+		if active != nil {
+			username, uptime = str(active, "user"), str(active, "uptime")
+		}
 		out = append(out, ActiveDevice{
-			Username: str(row, "user"),
-			MAC: mac,
-			IP: str(row, "address"),
-			HostName: names[mac],
-			Uptime: str(row, "uptime"),
+			Username: username, MAC: mac, IP: str(host, "address"),
+			HostName: names[mac], Uptime: uptime,
 		})
 	}
 	return out, nil
