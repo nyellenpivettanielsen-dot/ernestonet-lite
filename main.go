@@ -1,0 +1,1237 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed web
+var webFS embed.FS
+
+// ---------- configuração (variáveis de ambiente) ----------
+
+type Config struct {
+	Listen, DataDir                   string
+	RouterURL, RouterUser, RouterPass string
+	AdminUser, AdminPass, SecretKey   string
+	AdminNets                         []*net.IPNet
+	MaxDevices, WindowMin, CooldownMin int
+	DefaultPrice, DefaultDays         int
+}
+
+func env(k, d string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return d
+}
+
+func envInt(k string, d int) int {
+	if v, err := strconv.Atoi(os.Getenv(k)); err == nil {
+		return v
+	}
+	return d
+}
+
+func loadConfig() (*Config, error) {
+	c := &Config{
+		Listen:       env("LISTEN", ":8080"),
+		DataDir:      env("DATA_DIR", "/data"),
+		RouterURL:    os.Getenv("ROUTER_URL"),
+		RouterUser:   env("ROUTER_USER", "ernesto-api"),
+		RouterPass:   os.Getenv("ROUTER_PASS"),
+		AdminUser:    env("ADMIN_USER", "ernesto"),
+		AdminPass:    os.Getenv("ADMIN_PASS"),
+		SecretKey:    os.Getenv("SECRET_KEY"),
+		MaxDevices:   envInt("MAX_DEVICES", 3),
+		WindowMin:    envInt("PAY_WINDOW_MIN", 10),
+		CooldownMin:  envInt("PAY_WINDOW_COOLDOWN_MIN", 360),
+		DefaultPrice: envInt("PRICE_CENTS", 1500),
+		DefaultDays:  envInt("PLAN_DAYS", 30),
+	}
+	if len(c.AdminPass) < 10 {
+		return nil, errors.New("ADMIN_PASS precisa ter ao menos 10 caracteres")
+	}
+	if len(c.SecretKey) < 16 {
+		return nil, errors.New("SECRET_KEY precisa ter ao menos 16 caracteres")
+	}
+	if c.RouterURL != "" && c.RouterPass == "" {
+		return nil, errors.New("ROUTER_PASS é obrigatório quando ROUTER_URL está definido")
+	}
+	for _, s := range strings.Split(env("ADMIN_CIDRS", "192.168.88.0/24"), ",") {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		_, n, err := net.ParseCIDR(s)
+		if err != nil {
+			return nil, fmt.Errorf("ADMIN_CIDRS inválido: %q", s)
+		}
+		c.AdminNets = append(c.AdminNets, n)
+	}
+	if len(c.AdminNets) == 0 {
+		return nil, errors.New("ADMIN_CIDRS não pode ficar vazio")
+	}
+	return c, nil
+}
+
+// ---------- app ----------
+
+type session struct {
+	user  string
+	admin bool
+	exp   time.Time
+}
+
+type limiter struct {
+	mu sync.Mutex
+	m  map[string][]time.Time
+}
+
+func newLimiter() *limiter { return &limiter{m: map[string][]time.Time{}} }
+
+func (l *limiter) recent(key string, win time.Duration) []time.Time {
+	cut := time.Now().Add(-win)
+	var out []time.Time
+	for _, t := range l.m[key] {
+		if t.After(cut) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (l *limiter) blocked(key string, max int, win time.Duration) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	v := l.recent(key, win)
+	l.m[key] = v
+	return len(v) >= max
+}
+
+func (l *limiter) fail(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.m[key] = append(l.m[key], time.Now())
+}
+
+func (l *limiter) reset(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.m, key)
+}
+
+func (l *limiter) purge() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for k := range l.m {
+		v := l.recent(k, time.Hour)
+		if len(v) == 0 {
+			delete(l.m, k)
+		} else {
+			l.m[k] = v
+		}
+	}
+}
+
+type App struct {
+	cfg       *Config
+	st        *Store
+	rt        Router
+	dev       bool
+	key       []byte
+	providers map[string]Provider
+	dummy     string
+
+	smu      sync.Mutex
+	sessions map[string]*session
+	rl       *limiter
+
+	recMu sync.Mutex
+
+	qmu sync.Mutex
+	qr  map[string]Charge
+
+	lastCheck map[string]time.Time // usado só pelo laço de pagamentos
+}
+
+func main() {
+	cfg, err := loadConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		log.Fatal(err)
+	}
+	st, err := OpenStore(filepath.Join(cfg.DataDir, "state.json"), cfg.DefaultPrice, cfg.DefaultDays)
+	if err != nil {
+		log.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(cfg.SecretKey))
+	a := &App{
+		cfg:       cfg,
+		st:        st,
+		key:       sum[:],
+		providers: map[string]Provider{},
+		sessions:  map[string]*session{},
+		rl:        newLimiter(),
+		qr:        map[string]Charge{},
+		lastCheck: map[string]time.Time{},
+		dummy:     hashPass("senha-falsa-para-igualar-tempo"),
+	}
+	a.providers["mercadopago"] = &MercadoPago{c: &http.Client{Timeout: 20 * time.Second}}
+	if cfg.RouterURL == "" {
+		a.dev = true
+		a.rt = NewMockRouter()
+		a.providers["mock"] = NewMockProvider()
+		log.Println("MODO DE TESTE: ROUTER_URL vazio, usando roteador e gateway falsos")
+	} else {
+		a.rt = NewRosREST(cfg.RouterURL, cfg.RouterUser, cfg.RouterPass)
+	}
+	go a.loop()
+	srv := &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           a.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	log.Printf("ErnestoNet Lite ouvindo em %s", cfg.Listen)
+	log.Fatal(srv.ListenAndServe())
+}
+
+// ---------- laços de fundo ----------
+
+func (a *App) loop() {
+	a.reconcile()
+	t := time.NewTicker(5 * time.Second)
+	n := 0
+	for range t.C {
+		n++
+		a.pollPayments()
+		if n%6 == 0 {
+			a.reconcile()
+			a.cleanup()
+		}
+	}
+}
+
+func (a *App) cleanup() {
+	now := time.Now()
+	a.smu.Lock()
+	for k, s := range a.sessions {
+		if now.After(s.exp) {
+			delete(a.sessions, k)
+		}
+	}
+	a.smu.Unlock()
+	a.rl.purge()
+}
+
+// reconcile compara quem DEVE ter internet com o que o roteador tem e corrige.
+// É idempotente: se o roteador reiniciar ou perder regras, na próxima rodada tudo volta.
+func (a *App) reconcile() {
+	a.recMu.Lock()
+	defer a.recMu.Unlock()
+	now := time.Now()
+	want := map[string]string{}
+	a.st.mu.Lock()
+	for _, ac := range a.st.S.Accounts {
+		if !ac.Blocked && ac.Expiry.After(now) {
+			for _, d := range ac.Devices {
+				want[d.MAC] = "ernestonet:" + ac.Username
+			}
+		}
+	}
+	for mac, until := range a.st.S.Windows {
+		if until.After(now) {
+			if _, ok := want[mac]; !ok {
+				want[mac] = "ernestonet:janela-pix"
+			}
+		} else {
+			delete(a.st.S.Windows, mac)
+		}
+	}
+	a.st.mu.Unlock()
+
+	cur, err := a.rt.ListBindings()
+	if err != nil {
+		log.Printf("reconcile: %v", err)
+		return
+	}
+	have := map[string][]Binding{}
+	for _, b := range cur {
+		if strings.HasPrefix(b.Comment, "ernestonet:") && b.MAC != "" {
+			have[b.MAC] = append(have[b.MAC], b)
+		}
+	}
+	for mac, comment := range want {
+		bs := have[mac]
+		if len(bs) == 0 {
+			if err := a.rt.AddBinding(mac, comment); err != nil {
+				log.Printf("libera %s: %v", mac, err)
+				continue
+			}
+			a.rt.Kick(mac)
+			continue
+		}
+		for _, extra := range bs[1:] {
+			_ = a.rt.RemoveBinding(extra.ID)
+		}
+	}
+	for mac, bs := range have {
+		if _, ok := want[mac]; ok {
+			continue
+		}
+		for _, b := range bs {
+			if err := a.rt.RemoveBinding(b.ID); err != nil {
+				log.Printf("bloqueia %s: %v", mac, err)
+			}
+		}
+		a.rt.Kick(mac)
+	}
+}
+
+// pollPayments consulta o gateway (o roteador sempre inicia a conexão: não precisa de webhook).
+func (a *App) pollPayments() {
+	type job struct {
+		ref, provider, pid string
+		cents              int
+	}
+	var jobs []job
+	now := time.Now()
+	a.st.mu.Lock()
+	changed := false
+	for ref, p := range a.st.S.Payments {
+		if p.Status != "pending" {
+			continue
+		}
+		age := now.Sub(p.Created)
+		if age > 26*time.Hour {
+			p.Status = "failed"
+			changed = true
+			continue
+		}
+		if age > 30*time.Minute && now.Sub(a.lastCheck[ref]) < time.Minute {
+			continue
+		}
+		a.lastCheck[ref] = now
+		jobs = append(jobs, job{ref, p.Provider, p.ProviderID, p.Cents})
+	}
+	if changed {
+		_ = a.st.save()
+	}
+	tokens := map[string]string{}
+	for k, v := range a.st.S.Settings.Tokens {
+		tokens[k] = v
+	}
+	a.st.mu.Unlock()
+
+	for _, j := range jobs {
+		prov := a.providers[j.provider]
+		if prov == nil {
+			continue
+		}
+		tok := ""
+		if enc := tokens[j.provider]; enc != "" {
+			tok, _ = decrypt(a.key, enc)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ps, err := prov.Status(ctx, tok, j.pid)
+		cancel()
+		if err != nil {
+			log.Printf("consulta pagamento %s: %v", j.ref, err)
+			continue
+		}
+		switch ps.State {
+		case "approved":
+			if ps.Cents != j.cents || ps.Ref != j.ref || (ps.Currency != "" && ps.Currency != "BRL") {
+				log.Printf("pagamento %s divergente (valor/referência/moeda): marcado para revisão", j.ref)
+				a.setStatus(j.ref, "review")
+				continue
+			}
+			a.approve(j.ref)
+		case "failed":
+			a.setStatus(j.ref, "failed")
+		}
+	}
+}
+
+func (a *App) setStatus(ref, status string) {
+	a.st.mu.Lock()
+	defer a.st.mu.Unlock()
+	if p := a.st.S.Payments[ref]; p != nil && p.Status == "pending" {
+		p.Status = status
+		_ = a.st.save()
+	}
+}
+
+func (a *App) approve(ref string) {
+	a.st.mu.Lock()
+	p := a.st.S.Payments[ref]
+	if p == nil || p.Status == "approved" {
+		a.st.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	p.Status = "approved"
+	p.Paid = now
+	if acc := a.st.S.Accounts[p.Username]; acc != nil {
+		base := now
+		if acc.Expiry.After(base) {
+			base = acc.Expiry
+		}
+		acc.Expiry = base.Add(time.Duration(p.Days) * 24 * time.Hour)
+	}
+	if err := a.st.save(); err != nil {
+		log.Printf("salvar estado: %v", err)
+	}
+	a.st.mu.Unlock()
+	log.Printf("pagamento %s aprovado (%s)", ref, p.Username)
+	a.reconcile()
+}
+
+// ---------- utilidades HTTP ----------
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	if r.Header.Get("X-Requested-With") != "fetch" {
+		fail(w, 400, "requisição inválida")
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		fail(w, 400, "JSON inválido")
+		return false
+	}
+	return true
+}
+
+func method(m string, h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != m {
+			fail(w, 405, "método não permitido")
+			return
+		}
+		h(w, r)
+	}
+}
+
+func ipOf(r *http.Request) string {
+	h, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return h
+}
+
+func (a *App) macOf(r *http.Request) string {
+	if a.dev {
+		if v := normMAC(r.Header.Get("X-Dev-Mac")); v != "" {
+			return v
+		}
+	}
+	m, err := a.rt.MACFor(ipOf(r))
+	if err != nil {
+		log.Printf("mac: %v", err)
+		return ""
+	}
+	return m
+}
+
+func (a *App) newSession(w http.ResponseWriter, cookie, user string, admin bool, ttl time.Duration) {
+	tok := randHex(24)
+	a.smu.Lock()
+	a.sessions[tok] = &session{user: user, admin: admin, exp: time.Now().Add(ttl)}
+	a.smu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: cookie, Value: tok, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteStrictMode, MaxAge: int(ttl.Seconds())})
+}
+
+func (a *App) getSession(r *http.Request, cookie string, admin bool) *session {
+	c, err := r.Cookie(cookie)
+	if err != nil {
+		return nil
+	}
+	a.smu.Lock()
+	defer a.smu.Unlock()
+	s := a.sessions[c.Value]
+	if s == nil || time.Now().After(s.exp) || s.admin != admin {
+		return nil
+	}
+	return s
+}
+
+func (a *App) dropSession(r *http.Request, w http.ResponseWriter, cookie string) {
+	if c, err := r.Cookie(cookie); err == nil {
+		a.smu.Lock()
+		delete(a.sessions, c.Value)
+		a.smu.Unlock()
+	}
+	http.SetCookie(w, &http.Cookie{Name: cookie, Value: "", Path: "/", MaxAge: -1})
+}
+
+func (a *App) userFrom(r *http.Request) string {
+	s := a.getSession(r, "ernesto_s", false)
+	if s == nil {
+		return ""
+	}
+	a.st.mu.Lock()
+	acc := a.st.S.Accounts[s.user]
+	ok := acc != nil && !acc.Blocked
+	a.st.mu.Unlock()
+	if !ok {
+		return ""
+	}
+	return s.user
+}
+
+func (a *App) adminNet(r *http.Request) bool {
+	ip := net.ParseIP(ipOf(r))
+	if ip == nil {
+		return false
+	}
+	for _, n := range a.cfg.AdminNets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) adminOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !a.adminNet(r) {
+			fail(w, 403, "acesso administrativo só pela rede interna")
+			return
+		}
+		if a.getSession(r, "ernesto_a", true) == nil {
+			fail(w, 401, "faça login como administrador")
+			return
+		}
+		h(w, r)
+	}
+}
+
+func (a *App) routes() http.Handler {
+	sub, err := fs.Sub(webFS, "web")
+	if err != nil {
+		log.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	page := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			b, err := fs.ReadFile(sub, name)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(b)
+		}
+	}
+	app := page("app.html")
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		app(w, r)
+	})
+	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(sub))))
+	mux.HandleFunc("/admin", func(w http.ResponseWriter, r *http.Request) {
+		if !a.adminNet(r) {
+			http.Error(w, "acesso administrativo só pela rede interna", 403)
+			return
+		}
+		page("admin.html")(w, r)
+	})
+
+	mux.HandleFunc("/api/register", method("POST", a.apiRegister))
+	mux.HandleFunc("/api/login", method("POST", a.apiLogin))
+	mux.HandleFunc("/api/logout", method("POST", a.apiLogout))
+	mux.HandleFunc("/api/me", method("GET", a.apiMe))
+	mux.HandleFunc("/api/device/add", method("POST", a.apiDeviceAdd))
+	mux.HandleFunc("/api/device/remove", method("POST", a.apiDeviceRemove))
+	mux.HandleFunc("/api/pay", method("POST", a.apiPay))
+	mux.HandleFunc("/api/pay/status", method("GET", a.apiPayStatus))
+
+	mux.HandleFunc("/admin/login", method("POST", a.adminLogin))
+	mux.HandleFunc("/admin/logout", method("POST", a.adminOnly(a.adminLogout)))
+	mux.HandleFunc("/admin/api/overview", method("GET", a.adminOnly(a.adminOverview)))
+	mux.HandleFunc("/admin/api/block", method("POST", a.adminOnly(a.adminBlock)))
+	mux.HandleFunc("/admin/api/device/remove", method("POST", a.adminOnly(a.adminDeviceRemove)))
+	mux.HandleFunc("/admin/api/grant", method("POST", a.adminOnly(a.adminGrant)))
+	mux.HandleFunc("/admin/api/password", method("POST", a.adminOnly(a.adminPassword)))
+	mux.HandleFunc("/admin/api/settings", method("POST", a.adminOnly(a.adminSettings)))
+	mux.HandleFunc("/admin/api/test", method("POST", a.adminOnly(a.adminTest)))
+	mux.HandleFunc("/admin/api/backup", method("GET", a.adminOnly(a.adminBackup)))
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+		if !strings.HasPrefix(r.URL.Path, "/static/") {
+			h.Set("Cache-Control", "no-store")
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// ---------- API do cliente ----------
+
+var (
+	reUser  = regexp.MustCompile(`^[a-z0-9_.]{3,20}$`)
+	reEmail = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+	reNon   = regexp.MustCompile(`\D`)
+)
+
+func (a *App) apiRegister(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username string `json:"username"`
+		Name     string `json:"name"`
+		Phone    string `json:"phone"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u := strings.ToLower(strings.TrimSpace(in.Username))
+	name := strings.TrimSpace(in.Name)
+	phone := reNon.ReplaceAllString(in.Phone, "")
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+	switch {
+	case !reUser.MatchString(u):
+		fail(w, 400, "Usuário: 3 a 20 caracteres (letras minúsculas, números, _ ou .)")
+		return
+	case len(name) < 3 || len(name) > 80:
+		fail(w, 400, "Informe o nome completo")
+		return
+	case len(phone) < 10 || len(phone) > 13:
+		fail(w, 400, "Telefone inválido (com DDD)")
+		return
+	case !reEmail.MatchString(email) || len(email) > 120:
+		fail(w, 400, "E-mail inválido")
+		return
+	case len(in.Password) < 8 || len(in.Password) > 72:
+		fail(w, 400, "A senha precisa ter de 8 a 72 caracteres")
+		return
+	}
+	key := "reg:" + ipOf(r)
+	if a.rl.blocked(key, 10, time.Hour) {
+		fail(w, 429, "Muitas tentativas. Aguarde um pouco.")
+		return
+	}
+	a.rl.fail(key)
+	hash := hashPass(in.Password)
+	a.st.mu.Lock()
+	if _, ok := a.st.S.Accounts[u]; ok {
+		a.st.mu.Unlock()
+		fail(w, 409, "Esse usuário já existe")
+		return
+	}
+	a.st.S.Accounts[u] = &Account{Username: u, Name: name, Phone: phone, Email: email, Pass: hash, Created: time.Now()}
+	err := a.st.save()
+	a.st.mu.Unlock()
+	if err != nil {
+		log.Printf("salvar estado: %v", err)
+		fail(w, 500, "Erro ao salvar o cadastro")
+		return
+	}
+	a.afterLogin(w, r, u)
+}
+
+func (a *App) afterLogin(w http.ResponseWriter, r *http.Request, u string) {
+	a.newSession(w, "ernesto_s", u, false, 12*time.Hour)
+	if mac := a.macOf(r); mac != "" {
+		_ = a.addDevice(u, mac) // se o limite estourou, o painel avisa
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+var errLimit = errors.New("limite de aparelhos atingido")
+
+func (a *App) addDevice(u, mac string) error {
+	a.st.mu.Lock()
+	acc := a.st.S.Accounts[u]
+	if acc == nil {
+		a.st.mu.Unlock()
+		return errors.New("conta inexistente")
+	}
+	for _, d := range acc.Devices {
+		if d.MAC == mac {
+			a.st.mu.Unlock()
+			return nil
+		}
+	}
+	if len(acc.Devices) >= a.cfg.MaxDevices {
+		a.st.mu.Unlock()
+		return errLimit
+	}
+	// um aparelho pertence à última conta que entrou nele
+	for _, o := range a.st.S.Accounts {
+		if o == acc {
+			continue
+		}
+		keep := o.Devices[:0]
+		for _, d := range o.Devices {
+			if d.MAC != mac {
+				keep = append(keep, d)
+			}
+		}
+		o.Devices = keep
+	}
+	acc.Devices = append(acc.Devices, Device{MAC: mac, Added: time.Now()})
+	err := a.st.save()
+	a.st.mu.Unlock()
+	if err != nil {
+		log.Printf("salvar estado: %v", err)
+	}
+	go a.reconcile()
+	return nil
+}
+
+func (a *App) apiLogin(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u := strings.ToLower(strings.TrimSpace(in.Username))
+	key := "login:" + ipOf(r)
+	if a.rl.blocked(key, 10, 10*time.Minute) {
+		fail(w, 429, "Muitas tentativas. Aguarde 10 minutos.")
+		return
+	}
+	a.st.mu.Lock()
+	acc := a.st.S.Accounts[u]
+	hash := a.dummy
+	blocked := false
+	if acc != nil {
+		hash = acc.Pass
+		blocked = acc.Blocked
+	}
+	exists := acc != nil
+	a.st.mu.Unlock()
+	ok := checkPass(in.Password, hash) && exists
+	if !ok {
+		a.rl.fail(key)
+		fail(w, 401, "Usuário ou senha inválidos")
+		return
+	}
+	if blocked {
+		fail(w, 403, "Conta bloqueada pelo administrador")
+		return
+	}
+	a.rl.reset(key)
+	a.afterLogin(w, r, u)
+}
+
+func (a *App) apiLogout(w http.ResponseWriter, r *http.Request) {
+	var in struct{}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	a.dropSession(r, w, "ernesto_s")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *App) apiMe(w http.ResponseWriter, r *http.Request) {
+	u := a.userFrom(r)
+	if u == "" {
+		fail(w, 401, "faça login")
+		return
+	}
+	mac := a.macOf(r)
+	now := time.Now()
+	a.st.mu.Lock()
+	acc := a.st.S.Accounts[u]
+	devs := []map[string]any{}
+	registered := false
+	for _, d := range acc.Devices {
+		if d.MAC == mac {
+			registered = true
+		}
+		devs = append(devs, map[string]any{"mac": d.MAC, "added": d.Added, "current": d.MAC == mac})
+	}
+	resp := map[string]any{
+		"username":   acc.Username,
+		"name":       acc.Name,
+		"active":     acc.Expiry.After(now),
+		"expiry":     acc.Expiry,
+		"devices":    devs,
+		"mac":        mac,
+		"registered": registered,
+		"max":        a.cfg.MaxDevices,
+		"price":      a.st.S.Settings.PriceCents,
+		"days":       a.st.S.Settings.PlanDays,
+	}
+	a.st.mu.Unlock()
+	writeJSON(w, 200, resp)
+}
+
+func (a *App) apiDeviceAdd(w http.ResponseWriter, r *http.Request) {
+	var in struct{}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u := a.userFrom(r)
+	if u == "" {
+		fail(w, 401, "faça login")
+		return
+	}
+	mac := a.macOf(r)
+	if mac == "" {
+		fail(w, 400, "Não consegui identificar este aparelho")
+		return
+	}
+	if err := a.addDevice(u, mac); err != nil {
+		if errors.Is(err, errLimit) {
+			fail(w, 409, "Limite de "+strconv.Itoa(a.cfg.MaxDevices)+" aparelhos. Remova um antes de cadastrar este.")
+			return
+		}
+		fail(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *App) apiDeviceRemove(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		MAC string `json:"mac"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u := a.userFrom(r)
+	if u == "" {
+		fail(w, 401, "faça login")
+		return
+	}
+	a.removeDevice(u, normMAC(in.MAC))
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *App) removeDevice(u, mac string) {
+	if mac == "" {
+		return
+	}
+	a.st.mu.Lock()
+	if acc := a.st.S.Accounts[u]; acc != nil {
+		keep := acc.Devices[:0]
+		for _, d := range acc.Devices {
+			if d.MAC != mac {
+				keep = append(keep, d)
+			}
+		}
+		acc.Devices = keep
+		_ = a.st.save()
+	}
+	a.st.mu.Unlock()
+	go a.reconcile()
+}
+
+func (a *App) apiPay(w http.ResponseWriter, r *http.Request) {
+	var in struct{}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u := a.userFrom(r)
+	if u == "" {
+		fail(w, 401, "faça login")
+		return
+	}
+	mac := a.macOf(r)
+	a.st.mu.Lock()
+	acc := a.st.S.Accounts[u]
+	registered := false
+	for _, d := range acc.Devices {
+		if mac != "" && d.MAC == mac {
+			registered = true
+		}
+	}
+	set := a.st.S.Settings
+	email, name := acc.Email, acc.Name
+	a.st.mu.Unlock()
+	if !registered {
+		fail(w, 400, "Cadastre este aparelho na sua conta antes de pagar.")
+		return
+	}
+	prov := a.providers[set.Provider]
+	if prov == nil {
+		fail(w, 503, "Pagamento indisponível. Fale com o administrador.")
+		return
+	}
+	tok := ""
+	if enc := set.Tokens[set.Provider]; enc != "" {
+		tok, _ = decrypt(a.key, enc)
+	}
+	if tok == "" && prov.Name() != "mock" {
+		fail(w, 503, "Pagamento ainda não configurado. Fale com o administrador.")
+		return
+	}
+	key := "pay:" + u
+	if a.rl.blocked(key, 8, time.Hour) {
+		fail(w, 429, "Muitas cobranças geradas. Tente mais tarde.")
+		return
+	}
+	a.rl.fail(key)
+	ref := randHex(8)
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	ch, err := prov.Create(ctx, tok, set.PriceCents, ref, email, name, "Acesso a internet - "+strconv.Itoa(set.PlanDays)+" dias")
+	if err != nil {
+		log.Printf("criar cobrança: %v", err)
+		fail(w, 502, "Não foi possível gerar o Pix agora. Tente novamente.")
+		return
+	}
+	now := time.Now()
+	windowMin := 0
+	a.st.mu.Lock()
+	a.st.S.Payments[ref] = &Payment{Ref: ref, Provider: prov.Name(), ProviderID: ch.ProviderID, Username: u, MAC: mac,
+		Cents: set.PriceCents, Days: set.PlanDays, Status: "pending", Created: now}
+	if acc := a.st.S.Accounts[u]; acc != nil && !acc.Expiry.After(now) && a.cfg.WindowMin > 0 &&
+		now.Sub(a.st.S.LastWindow[mac]) > time.Duration(a.cfg.CooldownMin)*time.Minute {
+		a.st.S.Windows[mac] = now.Add(time.Duration(a.cfg.WindowMin) * time.Minute)
+		a.st.S.LastWindow[mac] = now
+		windowMin = a.cfg.WindowMin
+	}
+	if err := a.st.save(); err != nil {
+		log.Printf("salvar estado: %v", err)
+	}
+	a.st.mu.Unlock()
+	a.qmu.Lock()
+	a.qr[ref] = ch
+	a.qmu.Unlock()
+	go a.reconcile()
+	writeJSON(w, 200, map[string]any{"ref": ref, "qr_code": ch.QRCode, "qr_image": ch.QRImage,
+		"cents": set.PriceCents, "window_min": windowMin})
+}
+
+func (a *App) apiPayStatus(w http.ResponseWriter, r *http.Request) {
+	u := a.userFrom(r)
+	if u == "" {
+		fail(w, 401, "faça login")
+		return
+	}
+	ref := r.URL.Query().Get("ref")
+	status := ""
+	a.st.mu.Lock()
+	if p := a.st.S.Payments[ref]; p != nil && p.Username == u {
+		status = p.Status
+	}
+	a.st.mu.Unlock()
+	if status == "" {
+		fail(w, 404, "cobrança não encontrada")
+		return
+	}
+	writeJSON(w, 200, map[string]string{"status": status})
+}
+
+// ---------- API do administrador ----------
+
+func (a *App) adminLogin(w http.ResponseWriter, r *http.Request) {
+	if !a.adminNet(r) {
+		fail(w, 403, "acesso administrativo só pela rede interna")
+		return
+	}
+	var in struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	key := "admin:" + ipOf(r)
+	if a.rl.blocked(key, 5, 10*time.Minute) {
+		fail(w, 429, "Muitas tentativas. Aguarde 10 minutos.")
+		return
+	}
+	hu, hp := sha256.Sum256([]byte(in.Username)), sha256.Sum256([]byte(in.Password))
+	wu, wp := sha256.Sum256([]byte(a.cfg.AdminUser)), sha256.Sum256([]byte(a.cfg.AdminPass))
+	okU := subtle.ConstantTimeCompare(hu[:], wu[:])
+	okP := subtle.ConstantTimeCompare(hp[:], wp[:])
+	if okU&okP != 1 {
+		a.rl.fail(key)
+		fail(w, 401, "Usuário ou senha inválidos")
+		return
+	}
+	a.rl.reset(key)
+	a.newSession(w, "ernesto_a", "admin", true, 8*time.Hour)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *App) adminLogout(w http.ResponseWriter, r *http.Request) {
+	var in struct{}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	a.dropSession(r, w, "ernesto_a")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	type accView struct {
+		Username string    `json:"username"`
+		Name     string    `json:"name"`
+		Phone    string    `json:"phone"`
+		Email    string    `json:"email"`
+		Blocked  bool      `json:"blocked"`
+		Active   bool      `json:"active"`
+		Expiry   time.Time `json:"expiry"`
+		Devices  []Device  `json:"devices"`
+		Created  time.Time `json:"created"`
+	}
+	accs := []accView{}
+	pays := []*Payment{}
+	a.st.mu.Lock()
+	for _, ac := range a.st.S.Accounts {
+		devs := append([]Device{}, ac.Devices...)
+		accs = append(accs, accView{ac.Username, ac.Name, ac.Phone, ac.Email, ac.Blocked,
+			!ac.Blocked && ac.Expiry.After(now), ac.Expiry, devs, ac.Created})
+	}
+	for _, p := range a.st.S.Payments {
+		cp := *p
+		pays = append(pays, &cp)
+	}
+	set := a.st.S.Settings
+	hasToken := set.Tokens[set.Provider] != ""
+	a.st.mu.Unlock()
+	sort.Slice(accs, func(i, j int) bool { return accs[i].Username < accs[j].Username })
+	sort.Slice(pays, func(i, j int) bool { return pays[i].Created.After(pays[j].Created) })
+	if len(pays) > 50 {
+		pays = pays[:50]
+	}
+	names := []string{}
+	for n := range a.providers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	writeJSON(w, 200, map[string]any{
+		"accounts": accs, "payments": pays,
+		"settings": map[string]any{"provider": set.Provider, "has_token": hasToken, "price": set.PriceCents,
+			"days": set.PlanDays, "providers": names},
+		"max_devices": a.cfg.MaxDevices, "dev": a.dev,
+	})
+}
+
+func (a *App) adminBlock(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username string `json:"username"`
+		Blocked  bool   `json:"blocked"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	a.st.mu.Lock()
+	acc := a.st.S.Accounts[in.Username]
+	if acc != nil {
+		acc.Blocked = in.Blocked
+		_ = a.st.save()
+	}
+	a.st.mu.Unlock()
+	if acc == nil {
+		fail(w, 404, "conta não encontrada")
+		return
+	}
+	a.reconcile()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *App) adminDeviceRemove(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username string `json:"username"`
+		MAC      string `json:"mac"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	a.removeDevice(in.Username, normMAC(in.MAC))
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// days > 0 soma dias de acesso (cortesia); days == 0 corta o acesso agora.
+func (a *App) adminGrant(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username string `json:"username"`
+		Days     int    `json:"days"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Days < 0 || in.Days > 366 {
+		fail(w, 400, "dias inválido")
+		return
+	}
+	now := time.Now()
+	a.st.mu.Lock()
+	acc := a.st.S.Accounts[in.Username]
+	if acc != nil {
+		if in.Days == 0 {
+			acc.Expiry = now
+		} else {
+			base := now
+			if acc.Expiry.After(base) {
+				base = acc.Expiry
+			}
+			acc.Expiry = base.Add(time.Duration(in.Days) * 24 * time.Hour)
+		}
+		_ = a.st.save()
+	}
+	a.st.mu.Unlock()
+	if acc == nil {
+		fail(w, 404, "conta não encontrada")
+		return
+	}
+	a.reconcile()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *App) adminPassword(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if len(in.Password) < 8 || len(in.Password) > 72 {
+		fail(w, 400, "A senha precisa ter de 8 a 72 caracteres")
+		return
+	}
+	hash := hashPass(in.Password)
+	a.st.mu.Lock()
+	acc := a.st.S.Accounts[in.Username]
+	if acc != nil {
+		acc.Pass = hash
+		_ = a.st.save()
+	}
+	a.st.mu.Unlock()
+	if acc == nil {
+		fail(w, 404, "conta não encontrada")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *App) adminSettings(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Provider string `json:"provider"`
+		Token    string `json:"token"`
+		Price    int    `json:"price"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if a.providers[in.Provider] == nil {
+		fail(w, 400, "provedor desconhecido")
+		return
+	}
+	if in.Price < 100 || in.Price > 100000 {
+		fail(w, 400, "preço fora do permitido (R$ 1,00 a R$ 1.000,00)")
+		return
+	}
+	enc := ""
+	if tok := strings.TrimSpace(in.Token); tok != "" {
+		var err error
+		if enc, err = encrypt(a.key, tok); err != nil {
+			fail(w, 500, "erro ao proteger o token")
+			return
+		}
+	}
+	a.st.mu.Lock()
+	a.st.S.Settings.Provider = in.Provider
+	a.st.S.Settings.PriceCents = in.Price
+	if enc != "" {
+		a.st.S.Settings.Tokens[in.Provider] = enc
+	}
+	err := a.st.save()
+	a.st.mu.Unlock()
+	if err != nil {
+		fail(w, 500, "erro ao salvar")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *App) adminTest(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Provider string `json:"provider"`
+		Token    string `json:"token"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	prov := a.providers[in.Provider]
+	if prov == nil {
+		fail(w, 400, "provedor desconhecido")
+		return
+	}
+	tok := strings.TrimSpace(in.Token)
+	if tok == "" {
+		a.st.mu.Lock()
+		enc := a.st.S.Settings.Tokens[in.Provider]
+		a.st.mu.Unlock()
+		if enc != "" {
+			tok, _ = decrypt(a.key, enc)
+		}
+	}
+	if tok == "" && prov.Name() != "mock" {
+		fail(w, 400, "informe o token")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	msg, err := prov.Test(ctx, tok)
+	if err != nil {
+		fail(w, 502, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]string{"message": msg})
+}
+
+func (a *App) adminBackup(w http.ResponseWriter, r *http.Request) {
+	a.st.mu.Lock()
+	b, err := json.MarshalIndent(&a.st.S, "", " ")
+	a.st.mu.Unlock()
+	if err != nil {
+		fail(w, 500, "erro")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", `attachment; filename="ernestonet-backup-`+time.Now().Format("2006-01-02")+`.json"`)
+	_, _ = w.Write(b)
+}

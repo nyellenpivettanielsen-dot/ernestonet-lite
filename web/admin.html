@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ErnestoNet — Admin</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main class="wide">
+  <h1>ErnestoNet — Administração</h1>
+  <div id="msg" class="msg" hidden></div>
+
+  <form id="formLogin" class="card" hidden style="max-width:380px">
+    <label for="au">Usuário</label>
+    <input id="au" autocomplete="username" autocapitalize="none" required>
+    <label for="ap">Senha</label>
+    <input id="ap" type="password" autocomplete="current-password" required>
+    <p><button type="submit">Entrar</button></p>
+  </form>
+
+  <section id="panel" hidden>
+    <div class="card">
+      <h2>Pagamento</h2>
+      <div class="row">
+        <div style="flex:1;min-width:180px">
+          <label for="sprov">Forma de pagamento</label>
+          <select id="sprov"></select>
+        </div>
+        <div style="flex:1;min-width:140px">
+          <label for="sprice">Preço (R$)</label>
+          <input id="sprice" inputmode="decimal">
+        </div>
+      </div>
+      <label for="stoken">Token de acesso (Access Token) <span id="tokState" class="hint"></span></label>
+      <input id="stoken" type="password" autocomplete="off" placeholder="deixe em branco para manter o atual">
+      <p class="row">
+        <button type="button" id="btnSave">Salvar</button>
+        <button type="button" class="sec" id="btnTest">Testar conexão</button>
+        <a href="/admin/api/backup"><button type="button" class="sec">Baixar backup</button></a>
+        <button type="button" class="sec" id="btnOut">Sair</button>
+      </p>
+    </div>
+
+    <div class="card">
+      <h2>Clientes <span id="count" class="hint"></span></h2>
+      <div class="tw"><table>
+        <thead><tr><th>Usuário</th><th>Nome / contato</th><th>Acesso</th><th>Aparelhos</th><th>Ações</th></tr></thead>
+        <tbody id="accs"></tbody>
+      </table></div>
+    </div>
+
+    <div class="card">
+      <h2>Últimos pagamentos</h2>
+      <div class="tw"><table>
+        <thead><tr><th>Data</th><th>Usuário</th><th>Valor</th><th>Provedor</th><th>Situação</th></tr></thead>
+        <tbody id="pays"></tbody>
+      </table></div>
+      <p class="hint">“review” = o gateway aprovou, mas valor ou referência não bateram: confira no painel do gateway antes de liberar manualmente.</p>
+    </div>
+  </section>
+</main>
+<script src="/static/admin.js"></script>
+</body>
+</html>

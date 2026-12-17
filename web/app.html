@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ErnestoNet</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main>
+  <h1>ErnestoNet</h1>
+  <div id="msg" class="msg" hidden></div>
+
+  <section id="auth" hidden>
+    <div class="tabs">
+      <button type="button" class="sec" id="tabLogin">Entrar</button>
+      <button type="button" class="sec" id="tabReg">Criar conta</button>
+    </div>
+    <form id="formLogin" class="card">
+      <label for="lu">Usuário</label>
+      <input id="lu" autocomplete="username" autocapitalize="none" required>
+      <label for="lp">Senha</label>
+      <input id="lp" type="password" autocomplete="current-password" required>
+      <p><button type="submit">Entrar</button></p>
+    </form>
+    <form id="formReg" class="card" hidden>
+      <label for="rn">Nome completo</label>
+      <input id="rn" autocomplete="name" required>
+      <label for="rph">Telefone (com DDD)</label>
+      <input id="rph" type="tel" autocomplete="tel" required>
+      <label for="rem">E-mail</label>
+      <input id="rem" type="email" autocomplete="email" required>
+      <label for="ru">Usuário (letras minúsculas, números, _ ou .)</label>
+      <input id="ru" autocapitalize="none" required>
+      <label for="rp">Senha (mínimo 8 caracteres)</label>
+      <input id="rp" type="password" autocomplete="new-password" minlength="8" required>
+      <p class="hint">Use uma senha que você não usa em outros lugares.</p>
+      <p><button type="submit">Criar conta</button></p>
+    </form>
+  </section>
+
+  <section id="dash" hidden>
+    <div class="card" id="status"></div>
+    <div class="card">
+      <h2>Seus aparelhos</h2>
+      <div id="devs"></div>
+      <div id="addDev" hidden>
+        <p class="hint">Este aparelho ainda não está na sua conta.</p>
+        <button type="button" id="btnAdd">Cadastrar este aparelho</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Pagamento</h2>
+      <p id="priceLine" class="hint"></p>
+      <button type="button" id="btnPay">Pagar com Pix</button>
+      <div id="payBox"></div>
+    </div>
+    <p><button type="button" class="sec" id="btnOut">Sair</button></p>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

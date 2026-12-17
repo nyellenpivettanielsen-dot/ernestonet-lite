@@ -1,0 +1,169 @@
+(function () {
+  'use strict';
+  var $ = function (s) { return document.querySelector(s); };
+
+  function el(tag, attrs) {
+    var e = document.createElement(tag);
+    attrs = attrs || {};
+    Object.keys(attrs).forEach(function (k) {
+      if (k === 'class') e.className = attrs[k];
+      else if (k.indexOf('on') === 0) e.addEventListener(k.slice(2), attrs[k]);
+      else e.setAttribute(k, attrs[k]);
+    });
+    for (var i = 2; i < arguments.length; i++) {
+      var c = arguments[i];
+      if (c === null || c === undefined) continue;
+      e.appendChild(c.nodeType ? c : document.createTextNode(String(c)));
+    }
+    return e;
+  }
+
+  async function api(path, body) {
+    var opt = { headers: { 'X-Requested-With': 'fetch' } };
+    if (body !== undefined) {
+      opt.method = 'POST';
+      opt.headers['Content-Type'] = 'application/json';
+      opt.body = JSON.stringify(body);
+    }
+    var r = await fetch(path, opt);
+    var j = {};
+    try { j = await r.json(); } catch (e) { /* sem corpo */ }
+    if (!r.ok) {
+      var err = new Error(j.error || ('Erro ' + r.status));
+      err.status = r.status;
+      throw err;
+    }
+    return j;
+  }
+
+  function say(text, ok) {
+    var m = $('#msg');
+    m.textContent = text || '';
+    m.className = 'msg ' + (ok ? 'ok' : 'err');
+    m.hidden = !text;
+  }
+
+  function fmt(iso) {
+    var d = new Date(iso);
+    if (isNaN(d) || d.getFullYear() < 2000) return '—';
+    return d.toLocaleString('pt-BR');
+  }
+
+  function brl(c) { return (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }); }
+
+  var PROV_NAMES = { mercadopago: 'Mercado Pago (Pix)', mock: 'Teste (sem dinheiro real)' };
+
+  async function run(fn, okMsg) {
+    try { await fn(); say(okMsg || '', !!okMsg); load(); } catch (e) { say(e.message); }
+  }
+
+  async function load() {
+    var o;
+    try {
+      o = await api('/admin/api/overview');
+    } catch (e) {
+      if (e.status === 401) { $('#formLogin').hidden = false; $('#panel').hidden = true; }
+      else say(e.message);
+      return;
+    }
+    $('#formLogin').hidden = true;
+    $('#panel').hidden = false;
+
+    var sel = $('#sprov');
+    if (document.activeElement !== sel) {
+      sel.replaceChildren();
+      o.settings.providers.forEach(function (p) {
+        var opt = el('option', { value: p }, PROV_NAMES[p] || p);
+        if (p === o.settings.provider) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    }
+    if (document.activeElement !== $('#sprice')) $('#sprice').value = (o.settings.price / 100).toFixed(2).replace('.', ',');
+    $('#tokState').textContent = o.settings.has_token ? '(configurado)' : '(NÃO configurado)';
+
+    $('#count').textContent = '(' + o.accounts.length + ')';
+    var tb = $('#accs');
+    tb.replaceChildren();
+    o.accounts.forEach(function (a) {
+      var devs = el('div', {});
+      a.devices.forEach(function (d) {
+        devs.appendChild(el('div', {}, el('code', {}, d.mac), ' ',
+          el('button', { type: 'button', class: 'sec sm', title: 'Remover aparelho', onclick: function () {
+            if (confirm('Remover ' + d.mac + ' de ' + a.username + '?')) run(function () { return api('/admin/api/device/remove', { username: a.username, mac: d.mac }); });
+          } }, '✕')));
+      });
+      if (!a.devices.length) devs.appendChild(el('span', { class: 'hint' }, '—'));
+      var status = a.blocked ? el('span', { class: 'pill off' }, 'bloqueado')
+        : a.active ? el('span', { class: 'pill on' }, 'ativo') : el('span', { class: 'pill' }, 'sem acesso');
+      var actions = el('div', { class: 'row' },
+        el('button', { type: 'button', class: 'sm ' + (a.blocked ? '' : 'danger'), onclick: function () {
+          run(function () { return api('/admin/api/block', { username: a.username, blocked: !a.blocked }); });
+        } }, a.blocked ? 'Liberar' : 'Bloquear'),
+        el('button', { type: 'button', class: 'sec sm', onclick: function () {
+          var d = prompt('Quantos dias de cortesia para ' + a.username + '?', '30');
+          if (d === null) return;
+          run(function () { return api('/admin/api/grant', { username: a.username, days: parseInt(d, 10) || 0 }); });
+        } }, '+ dias'),
+        el('button', { type: 'button', class: 'sec sm', onclick: function () {
+          if (confirm('Cortar o acesso de ' + a.username + ' agora?')) run(function () { return api('/admin/api/grant', { username: a.username, days: 0 }); });
+        } }, 'Cortar'),
+        el('button', { type: 'button', class: 'sec sm', onclick: function () {
+          var p = prompt('Nova senha para ' + a.username + ' (mínimo 8 caracteres):');
+          if (!p) return;
+          run(function () { return api('/admin/api/password', { username: a.username, password: p }); });
+        } }, 'Senha'));
+      tb.appendChild(el('tr', {},
+        el('td', {}, el('strong', {}, a.username)),
+        el('td', {}, a.name, el('br'), el('span', { class: 'hint' }, a.phone + ' · ' + a.email)),
+        el('td', {}, status, el('br'), el('span', { class: 'hint' }, 'até ' + fmt(a.expiry))),
+        el('td', {}, devs),
+        el('td', {}, actions)));
+    });
+
+    var pb = $('#pays');
+    pb.replaceChildren();
+    o.payments.forEach(function (p) {
+      pb.appendChild(el('tr', {},
+        el('td', {}, fmt(p.created)), el('td', {}, p.username), el('td', {}, brl(p.cents)),
+        el('td', {}, PROV_NAMES[p.provider] || p.provider), el('td', {}, p.status)));
+    });
+    if (!o.payments.length) pb.appendChild(el('tr', {}, el('td', { colspan: '5', class: 'hint' }, 'Nenhum pagamento ainda.')));
+  }
+
+  function priceCents() {
+    var v = parseFloat($('#sprice').value.replace(/\./g, '').replace(',', '.'));
+    return isNaN(v) ? 0 : Math.round(v * 100);
+  }
+
+  $('#formLogin').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    try {
+      await api('/admin/login', { username: $('#au').value, password: $('#ap').value });
+      $('#ap').value = '';
+      say('');
+      load();
+    } catch (e) { say(e.message); }
+  });
+
+  $('#btnSave').addEventListener('click', function () {
+    run(async function () {
+      await api('/admin/api/settings', { provider: $('#sprov').value, token: $('#stoken').value, price: priceCents() });
+      $('#stoken').value = '';
+    }, 'Salvo.');
+  });
+
+  $('#btnTest').addEventListener('click', async function () {
+    try {
+      var r = await api('/admin/api/test', { provider: $('#sprov').value, token: $('#stoken').value });
+      say(r.message, true);
+    } catch (e) { say(e.message); }
+  });
+
+  $('#btnOut').addEventListener('click', async function () {
+    try { await api('/admin/logout', {}); } catch (e) { /* ignora */ }
+    load();
+  });
+
+  load();
+  setInterval(function () { if (!$('#panel').hidden) load(); }, 20000);
+})();

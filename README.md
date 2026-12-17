@@ -1,0 +1,71 @@
+# ErnestoNet Lite
+
+Portal de internet paga (Pix) para MikroTik, **tudo dentro do próprio roteador**: um único binário Go
+(só biblioteca padrão), sem banco externo, sem pendrive, sem VPS.
+
+## O que faz
+
+- Cliente se cadastra (nome, telefone, e-mail, usuário, senha) e entra.
+- Cada conta tem até **3 aparelhos** (MAC). O MAC é descoberto pelo **roteador** (via IP de origem), não pelo navegador.
+- Paga **R$ 15,00 por 30 dias** (editável no painel) via **Pix Mercado Pago**.
+- O acesso só é liberado quando **o servidor confirma** o pagamento na API do Mercado Pago (valor, referência e moeda conferidos). Não usa webhook: o roteador é quem consulta, então CGNAT não atrapalha.
+- Painel admin (só pela rede interna): ver clientes e aparelhos, **bloquear/liberar**, remover aparelho, dar dias de cortesia, cortar acesso, trocar senha de cliente, **trocar forma de pagamento / token / preço**, ver pagamentos, baixar backup.
+- Janela de 10 minutos de internet ao gerar o Pix (para abrir o app do banco), no máximo 1 vez a cada 6 h por aparelho. `PAY_WINDOW_MIN=0` desliga.
+
+## Como funciona (resumo)
+
+```
+celular → Hotspot MikroTik → (login.html redireciona) → portal no container 172.31.255.2:8080
+portal  → confirma Pix no Mercado Pago → cria ip-binding "bypassed" para os MACs da conta
+a cada 30 s o serviço compara "quem deve ter internet" × "regras no roteador" e corrige (expira, bloqueia, restaura após reboot)
+```
+
+## Instalação (resumo)
+
+1. Crie um repositório novo no GitHub com o conteúdo desta pasta (na raiz). O workflow `build.yml` roda `go vet`, `go test`, compila para ARMv5 e publica `ghcr.io/SEU_USUARIO/ernestonet-lite:latest`. Depois, em *Packages → ernestonet-lite → Settings*, deixe o pacote **Public** (o roteador baixa sem login).
+2. Faça backup do roteador e siga `routeros/instalar.rsc` **bloco por bloco**.
+3. Abra `http://172.31.255.2:8080/admin` (da LAN), entre com `ADMIN_USER`/`ADMIN_PASS`, escolha *Mercado Pago*, cole o **Access Token de produção**, clique em *Testar conexão* e *Salvar*.
+4. **Teste real:** crie uma conta, ajuste o preço para R$ 1,00, pague, confirme a liberação, depois reinicie o roteador e confirme que continua liberado. Volte o preço.
+
+## Testar no computador (sem roteador nem dinheiro)
+
+```
+ADMIN_PASS=senhaadmin123 SECRET_KEY=uma-chave-longa-aleatoria-123 DATA_DIR=./data ADMIN_CIDRS=127.0.0.0/8 go run .
+```
+Sem `ROUTER_URL`, ele usa um roteador e um gateway **falsos** (o Pix "aprova" em 6 s). No painel, escolha "Teste". O cabeçalho `X-Dev-Mac` simula aparelhos diferentes.
+
+## Variáveis de ambiente
+
+| Variável | Padrão | Obs. |
+|---|---|---|
+| `ADMIN_PASS` | — | **obrigatória**, 10+ caracteres |
+| `SECRET_KEY` | — | **obrigatória**, 16+ caracteres; cifra o token do gateway no disco |
+| `ROUTER_URL` / `ROUTER_USER` / `ROUTER_PASS` | — / `ernesto-api` / — | vazio = modo de teste |
+| `ADMIN_USER` | `ernesto` | |
+| `ADMIN_CIDRS` | `192.168.88.0/24` | quem pode abrir o painel |
+| `PRICE_CENTS` / `PLAN_DAYS` | `1500` / `30` | valores iniciais (o preço depois muda no painel) |
+| `MAX_DEVICES` | `3` | |
+| `PAY_WINDOW_MIN` / `PAY_WINDOW_COOLDOWN_MIN` | `10` / `360` | |
+| `DATA_DIR` | `/data` | onde fica `state.json` |
+
+## Backup e restauração
+
+- Painel → **Baixar backup** (guarde fora do roteador; contém dados de clientes e hashes de senha — trate como sensível).
+- Restaurar: pare o container, copie o arquivo para `DATA_DIR/state.json`, inicie. O token do gateway só abre com o **mesmo** `SECRET_KEY`; se mudar a chave, cole o token de novo no painel.
+- O estado só é gravado quando algo muda (cadastro, pagamento, bloqueio…), o que poupa a memória flash.
+
+## Adicionar outro gateway
+
+Crie um arquivo com os 4 métodos da interface `Provider` (`provider.go`) e registre em `main()`:
+`a.providers["efi"] = &Efi{...}`. Ele aparece sozinho na lista do painel. Cobranças já criadas continuam sendo
+conferidas no provedor que as criou, mesmo se você trocar depois.
+
+## Limites conhecidos (leia)
+
+- **Sem HTTPS.** O portal fala HTTP na rede local. Em Wi-Fi aberto, outras pessoas podem ler o tráfego do portal (incluindo a senha digitada). Mitigações: use WPA2 no Wi-Fi, e oriente o cliente a usar uma senha que não use em outro lugar. Para HTTPS de verdade seria preciso nome + certificado (próximo passo possível).
+- **Identidade = MAC.** Aparelhos com "MAC privado/aleatório" (iOS/Android) podem gerar MAC diferente por rede; peça aos clientes para desligar esse recurso para esta rede. MAC pode ser clonado por quem souber.
+- **Estorno/chargeback** depois de aprovado **não** é detectado: confira no painel do Mercado Pago e corte o acesso no painel.
+- **Sem recuperação automática de senha** (e-mail/SMS): o admin troca a senha pelo painel.
+- **Uma instância, um roteador:** se o roteador queimar, a restauração depende do backup que você baixou.
+- Pix gerado e pago depois de 26 h não é mais conferido.
+- Código **não compilado nem testado no hardware** pelo autor desta versão. O CI do GitHub compila e roda os testes; o teste real no E50UG é seu (passo 4).

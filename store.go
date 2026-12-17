@@ -1,0 +1,231 @@
+package main
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Device struct {
+	MAC   string    `json:"mac"`
+	Added time.Time `json:"added"`
+}
+
+type Account struct {
+	Username string    `json:"username"`
+	Name     string    `json:"name"`
+	Phone    string    `json:"phone"`
+	Email    string    `json:"email"`
+	Pass     string    `json:"pass"`
+	Blocked  bool      `json:"blocked"`
+	Expiry   time.Time `json:"expiry"`
+	Devices  []Device  `json:"devices"`
+	Created  time.Time `json:"created"`
+}
+
+type Payment struct {
+	Ref        string    `json:"ref"`
+	Provider   string    `json:"provider"`
+	ProviderID string    `json:"provider_id"`
+	Username   string    `json:"username"`
+	MAC        string    `json:"mac"`
+	Cents      int       `json:"cents"`
+	Days       int       `json:"days"`
+	Status     string    `json:"status"` // pending | approved | failed | review
+	Created    time.Time `json:"created"`
+	Paid       time.Time `json:"paid"`
+}
+
+type Settings struct {
+	Provider   string            `json:"provider"`
+	Tokens     map[string]string `json:"tokens"` // criptografados, um por provedor
+	PriceCents int               `json:"price_cents"`
+	PlanDays   int               `json:"plan_days"`
+}
+
+type State struct {
+	Accounts   map[string]*Account  `json:"accounts"`
+	Payments   map[string]*Payment  `json:"payments"`
+	Settings   Settings             `json:"settings"`
+	Windows    map[string]time.Time `json:"windows"`
+	LastWindow map[string]time.Time `json:"last_window"`
+}
+
+type Store struct {
+	mu   sync.Mutex
+	path string
+	S    State
+}
+
+func OpenStore(path string, defPrice, defDays int) (*Store, error) {
+	st := &Store{path: path}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		data, err = os.ReadFile(path + ".bak")
+	}
+	if err == nil {
+		if e := json.Unmarshal(data, &st.S); e != nil {
+			return nil, fmt.Errorf("estado corrompido (%s): %w", path, e)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if st.S.Accounts == nil {
+		st.S.Accounts = map[string]*Account{}
+	}
+	if st.S.Payments == nil {
+		st.S.Payments = map[string]*Payment{}
+	}
+	if st.S.Windows == nil {
+		st.S.Windows = map[string]time.Time{}
+	}
+	if st.S.LastWindow == nil {
+		st.S.LastWindow = map[string]time.Time{}
+	}
+	if st.S.Settings.Tokens == nil {
+		st.S.Settings.Tokens = map[string]string{}
+	}
+	if st.S.Settings.Provider == "" {
+		st.S.Settings.Provider = "mercadopago"
+	}
+	if st.S.Settings.PriceCents <= 0 {
+		st.S.Settings.PriceCents = defPrice
+	}
+	if st.S.Settings.PlanDays <= 0 {
+		st.S.Settings.PlanDays = defDays
+	}
+	return st, nil
+}
+
+// save grava o estado de forma atômica. Chamar com s.mu travado.
+// Só é chamado quando algo muda (cadastro, pagamento, bloqueio...), para poupar a flash.
+func (s *Store) save() error {
+	b, err := json.MarshalIndent(&s.S, "", " ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	if _, err := os.Stat(s.path); err == nil {
+		_ = os.Rename(s.path, s.path+".bak")
+	}
+	return os.Rename(tmp, s.path)
+}
+
+// ---------- senha (PBKDF2-HMAC-SHA256, só biblioteca padrão) ----------
+
+const pbkdfIter = 100000
+
+func pbkdf2(pw, salt []byte, iter, keyLen int) []byte {
+	prf := hmac.New(sha256.New, pw)
+	hLen := prf.Size()
+	n := (keyLen + hLen - 1) / hLen
+	var dk []byte
+	for b := 1; b <= n; b++ {
+		prf.Reset()
+		prf.Write(salt)
+		prf.Write([]byte{byte(b >> 24), byte(b >> 16), byte(b >> 8), byte(b)})
+		u := prf.Sum(nil)
+		t := append([]byte(nil), u...)
+		for i := 1; i < iter; i++ {
+			prf.Reset()
+			prf.Write(u)
+			u = prf.Sum(nil)
+			for j := range t {
+				t[j] ^= u[j]
+			}
+		}
+		dk = append(dk, t...)
+	}
+	return dk[:keyLen]
+}
+
+func hashPass(pw string) string {
+	salt := make([]byte, 16)
+	_, _ = rand.Read(salt)
+	dk := pbkdf2([]byte(pw), salt, pbkdfIter, 32)
+	return fmt.Sprintf("pbkdf2$%d$%s$%s", pbkdfIter, hex.EncodeToString(salt), hex.EncodeToString(dk))
+}
+
+func checkPass(pw, stored string) bool {
+	p := strings.Split(stored, "$")
+	if len(p) != 4 || p[0] != "pbkdf2" {
+		return false
+	}
+	it, err := strconv.Atoi(p[1])
+	if err != nil || it < 1 || it > 5000000 {
+		return false
+	}
+	salt, err := hex.DecodeString(p[2])
+	if err != nil {
+		return false
+	}
+	want, err := hex.DecodeString(p[3])
+	if err != nil || len(want) == 0 {
+		return false
+	}
+	got := pbkdf2([]byte(pw), salt, it, len(want))
+	return subtle.ConstantTimeCompare(got, want) == 1
+}
+
+// ---------- criptografia do token do gateway (AES-256-GCM) ----------
+
+func encrypt(key []byte, plain string) (string, error) {
+	blk, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	g, err := cipher.NewGCM(blk)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, g.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(g.Seal(nonce, nonce, []byte(plain), nil)), nil
+}
+
+func decrypt(key []byte, enc string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil {
+		return "", err
+	}
+	blk, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	g, err := cipher.NewGCM(blk)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) < g.NonceSize() {
+		return "", errors.New("dado cifrado inválido")
+	}
+	out, err := g.Open(nil, raw[:g.NonceSize()], raw[g.NonceSize():], nil)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
