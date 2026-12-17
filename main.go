@@ -745,6 +745,13 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	if len(acc.Devices)>=3 {a.st.mu.Unlock(); return errLimit}
 	status:="pending"; approvedAt:=time.Time{}
 	if approved<limit {status="approved"; approvedAt=now}
+	// Preserva a regra anterior: um MAC só pode pertencer a uma conta.
+	for _, other := range a.st.S.Accounts {
+		if other == acc { continue }
+		keep := other.Devices[:0]
+		for _, d := range other.Devices { if d.MAC != mac { keep = append(keep,d) } }
+		other.Devices = keep
+	}
 	if id=="" {id=randHex(16)}
 	acc.Devices=append(acc.Devices,Device{ID:id,MAC:mac,Name:name,Status:status,Added:now,Requested:now,Approved:approvedAt})
 	err:=a.st.save(); a.st.mu.Unlock()
