@@ -131,7 +131,7 @@
         el('td', {}, el('code', {}, d.mac)),
         el('td', {}, d.ip || '—'),
         el('td', {}, el('span', { class: 'pill ' + (online ? 'on' : 'off') }, online ? 'Conectado' : 'Desconectado')),
-        el('td', {}, d.uptime || '—'),
+        el('td', {}, d.uptime || (online ? 'Tempo não informado pelo Hotspot' : '—')),
         el('td', {}, el('span', { class: 'pill ' + paymentClass }, d.payment_status)),
         el('td', {}, fmt(d.expiry)));
     }, 8, 'Nenhum aparelho cadastrado.');
