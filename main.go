@@ -922,11 +922,16 @@ func (a *App) deleteAccount(username string) error {
 	a.st.mu.Lock()
 	acc := a.st.S.Accounts[username]
 	if acc == nil { a.st.mu.Unlock(); return errors.New("conta não encontrada") }
-	oldAccounts := a.st.S.Accounts
-	oldPayments := a.st.S.Payments
-	oldWindows := a.st.S.Windows
-	oldLastWindow := a.st.S.LastWindow
-	oldDaily := a.st.S.DailyCourtesy
+	oldAccounts := make(map[string]*Account, len(a.st.S.Accounts))
+	for k, v := range a.st.S.Accounts { oldAccounts[k] = v }
+	oldPayments := make(map[string]*Payment, len(a.st.S.Payments))
+	for k, v := range a.st.S.Payments { oldPayments[k] = v }
+	oldWindows := make(map[string]time.Time, len(a.st.S.Windows))
+	for k, v := range a.st.S.Windows { oldWindows[k] = v }
+	oldLastWindow := make(map[string]time.Time, len(a.st.S.LastWindow))
+	for k, v := range a.st.S.LastWindow { oldLastWindow[k] = v }
+	oldDaily := make(map[string]CourtesyRecord, len(a.st.S.DailyCourtesy))
+	for k, v := range a.st.S.DailyCourtesy { oldDaily[k] = v }
 	devices := append([]Device(nil), acc.Devices...)
 	delete(a.st.S.Accounts, username)
 	for ref, p := range a.st.S.Payments { if p.Username == username { delete(a.st.S.Payments, ref) } }
