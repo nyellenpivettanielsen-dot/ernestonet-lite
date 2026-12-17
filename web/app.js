@@ -114,7 +114,7 @@
     });
     if (!me.devices.length) list.appendChild(el('p', { class: 'hint' }, 'Nenhum aparelho cadastrado.'));
     list.appendChild(el('p', { class: 'hint' }, me.devices.filter(function(d){return d.status!=='pending';}).length + ' autorizados; limite ' + (me.limit || 2) + ' de 3.'));
-    $('#addDev').hidden = me.registered || !me.mac || me.devices.some(function(d){return d.status==='pending' && d.current;});
+    $('#addDev').hidden = me.registered || !me.mac;
     $('#priceLine').textContent = brl(me.price) + ' por ' + me.days + ' dias, em todos os seus aparelhos cadastrados.';
   }
 
