@@ -770,7 +770,6 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 		for i := range acc.Devices {
 			d := &acc.Devices[i]
 			if (d.Status == "" || d.Status == "approved") && !activeMACs[d.MAC] {
-				oldMAC := d.MAC
 				d.MAC = mac
 				if name != "" { d.Name = name }
 				d.Status = "approved"
@@ -783,7 +782,7 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 					for _, od := range other.Devices { if od.MAC != mac { keep = append(keep, od) } }
 					other.Devices = keep
 				}
-				_ = oldMAC // o reconcile remove a autorização antiga após salvar.
+				// O reconcile remove a autorização antiga após salvar.
 				err := a.st.save()
 				a.st.mu.Unlock()
 				if err == nil { go a.reconcile() }
