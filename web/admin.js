@@ -53,6 +53,42 @@
 
   var PROV_NAMES = { mercadopago: 'Mercado Pago (Pix)', mock: 'Teste (sem dinheiro real)' };
 
+  var pageState = { connected: 1, accounts: 1, payments: 1 };
+  var PAGE_SIZE = 25;
+
+  function renderPaged(key, tbody, pager, items, renderRow, colspan, emptyText) {
+    var totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+    pageState[key] = Math.min(Math.max(1, pageState[key] || 1), totalPages);
+    var start = (pageState[key] - 1) * PAGE_SIZE;
+    tbody.replaceChildren();
+    var visible = items.slice(start, start + PAGE_SIZE);
+    if (!visible.length) {
+      tbody.appendChild(el('tr', {}, el('td', { colspan: String(colspan), class: 'hint' }, emptyText)));
+    } else {
+      visible.forEach(function (item, index) { tbody.appendChild(renderRow(item, start + index)); });
+    }
+    pager.replaceChildren();
+    if (items.length <= PAGE_SIZE) return;
+    var info = el('span', { class: 'hint' }, 'Página ' + pageState[key] + ' de ' + totalPages + ' · ' + items.length + ' registros');
+    pager.appendChild(info);
+    var prev = el('button', { type: 'button', class: 'sec sm', disabled: pageState[key] === 1, onclick: function () {
+      pageState[key]--; renderPaged(key, tbody, pager, items, renderRow, colspan, emptyText);
+    } }, 'Anterior');
+    pager.appendChild(prev);
+    for (var p = 1; p <= totalPages; p++) {
+      (function (number) {
+        pager.appendChild(el('button', { type: 'button', class: 'sm ' + (number === pageState[key] ? '' : 'sec'), onclick: function () {
+          pageState[key] = number; renderPaged(key, tbody, pager, items, renderRow, colspan, emptyText);
+        } }, String(number)));
+      })(p);
+    }
+    pager.appendChild(el('button', { type: 'button', class: 'sec sm', disabled: pageState[key] === totalPages, onclick: function () {
+      pageState[key]++; renderPaged(key, tbody, pager, items, renderRow, colspan, emptyText);
+    } }, 'Próxima'));
+  }
+
+
+
   async function run(fn, okMsg) {
     try { await fn(); say(okMsg || '', !!okMsg); load(); } catch (e) { say(e.message); }
   }
@@ -85,29 +121,27 @@
     $('#connectedCount').textContent = '(' + connected.length + ')';
     $('#connectedMsg').textContent = o.connected_error || '';
     var ctb = $('#connected');
-    ctb.replaceChildren();
-    connected.forEach(function (d) {
+    renderPaged('connected', ctb, $('#connectedPager'), connected, function (d) {
       var paymentClass = d.payment_status.indexOf('Pix pago') >= 0 || d.payment_status.indexOf('Pago · em dia') === 0 ? 'on'
-        : d.payment_status === 'Bloqueado' || d.payment_status === 'Vencido' ? 'off' : '';
-      ctb.appendChild(el('tr', {},
+        : d.payment_status.indexOf('Bloqueado') >= 0 || d.payment_status === 'Vencido' ? 'off' : '';
+      var online = d.connected === true;
+      return el('tr', {},
         el('td', {}, el('strong', {}, d.name), el('br'), el('span', { class: 'hint' }, d.username)),
         el('td', {}, d.device_name),
         el('td', {}, el('code', {}, d.mac)),
         el('td', {}, d.ip || '—'),
+        el('td', {}, el('span', { class: 'pill ' + (online ? 'on' : 'off') }, online ? 'Conectado' : 'Desconectado')),
         el('td', {}, d.uptime || '—'),
         el('td', {}, el('span', { class: 'pill ' + paymentClass }, d.payment_status)),
-        el('td', {}, fmt(d.expiry))));
-    });
-    if (!connected.length && !o.connected_error) {
-      ctb.appendChild(el('tr', {}, el('td', { colspan: '7', class: 'hint' }, 'Nenhum dispositivo conectado neste momento.')));
-    }
+        el('td', {}, fmt(d.expiry)));
+    }, 8, 'Nenhum aparelho cadastrado.');
+
 
     var connectedMACs = {};
     connected.forEach(function(d){ connectedMACs[String(d.mac||'').toUpperCase()] = true; });
     $('#count').textContent = '(' + o.accounts.length + ')';
     var tb = $('#accs');
-    tb.replaceChildren();
-    o.accounts.forEach(function (a) {
+    renderPaged('accounts', tb, $('#accountsPager'), o.accounts, function (a) {
       var devs = el('div', {});
       a.devices.forEach(function (d) {
         devs.appendChild(el('div', {}, el('strong', {}, d.name || 'Aparelho sem nome'), ' ',
@@ -145,13 +179,13 @@
           if (!p) return;
           run(function () { return api('/admin/api/password', { username: a.username, password: p }); });
         } }, 'Senha'));
-      tb.appendChild(el('tr', {},
+      return el('tr', {},
         el('td', {}, el('strong', {}, a.username)),
         el('td', {}, a.name, el('br'), el('span', { class: 'hint' }, a.phone + ' · ' + a.email)),
         el('td', {}, status, el('br'), el('span', { class: 'hint' }, 'Plano de ' + (a.plan_days || 30) + ' dias'), el('br'), el('span', { class: 'hint' }, 'até ' + fmt(a.expiry))),
         el('td', {}, devs),
-        el('td', {}, actions)));
-    });
+        el('td', {}, actions));
+    }, 5, 'Nenhum cliente cadastrado.');
 
     var rq = $('#requests');
     rq.replaceChildren();
@@ -174,13 +208,11 @@
     if(!(o.daily_courtesy||[]).length)cb.appendChild(el('tr',{},el('td',{colspan:'5',class:'hint'},'Nenhuma cortesia registrada.')));
 
     var pb = $('#pays');
-    pb.replaceChildren();
-    o.payments.forEach(function (p) {
-      pb.appendChild(el('tr', {},
+    renderPaged('payments', pb, $('#paymentsPager'), o.payments, function (p) {
+      return el('tr', {},
         el('td', {}, fmt(p.created)), el('td', {}, p.username), el('td', {}, brl(p.cents)),
-        el('td', {}, PROV_NAMES[p.provider] || p.provider), el('td', {}, p.status)));
-    });
-    if (!o.payments.length) pb.appendChild(el('tr', {}, el('td', { colspan: '5', class: 'hint' }, 'Nenhum pagamento ainda.')));
+        el('td', {}, PROV_NAMES[p.provider] || p.provider), el('td', {}, p.status));
+    }, 5, 'Nenhum pagamento registrado.');
   }
 
   function priceCents() {
