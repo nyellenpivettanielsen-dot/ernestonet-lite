@@ -1084,7 +1084,7 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	// permanecem no state.json para auditoria e conciliação; não são apagados.
 	paymentCutoff := now.Add(-time.Hour)
 	for _, p := range a.st.S.Payments {
-		if p.Created.Before(paymentCutoff) {
+		if !paymentWithinRecentWindow(p, now) {
 			continue
 		}
 		cp := *p
@@ -1145,20 +1145,9 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 				username, customerName, expiry = ac.Username, ac.Name, ac.Expiry
 				approvedPay := latestApprovedPayment[ac.Username]
 				pendingPay := latestPendingPayment[ac.Username]
-				switch {
-				case ac.Blocked:
-					paymentState = "Bloqueado"
-				case ac.Expiry.After(now) && approvedPay != nil:
-					// Uma nova tentativa pendente não desfaz um Pix já aprovado
-					// que sustenta o acesso atualmente válido.
-					paymentState = "Acesso ativo · Pix pago"
-				case ac.Expiry.After(now):
-					paymentState = "Acesso ativo · cortesia"
-				case pendingPay != nil && pendingPay.Created.After(now.Add(-time.Hour)):
-					paymentState = "Pix pendente"
-				default:
-					paymentState = "Vencido"
-				}
+				// Uma nova tentativa pendente não desfaz um Pix já aprovado
+				// que sustenta o acesso atualmente válido.
+				paymentState = connectedPaymentStatus(ac, approvedPay, pendingPay, now)
 			}
 			hostName := deviceNameByMAC[d.MAC]
 			if hostName == "" { hostName = d.HostName }
@@ -1177,6 +1166,27 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 			"days": set.PlanDays, "providers": names},
 		"max_devices": 3, "daily_courtesy": courtesySnapshot, "dev": a.dev,
 	})
+}
+
+func paymentWithinRecentWindow(p *Payment, now time.Time) bool {
+	return p != nil && !p.Created.Before(now.Add(-time.Hour)) && !p.Created.After(now)
+}
+
+func connectedPaymentStatus(ac *Account, approvedPay, pendingPay *Payment, now time.Time) string {
+	switch {
+	case ac == nil:
+		return "Conta não vinculada"
+	case ac.Blocked:
+		return "Bloqueado"
+	case ac.Expiry.After(now) && approvedPay != nil:
+		return "Acesso ativo · Pix pago"
+	case ac.Expiry.After(now):
+		return "Acesso ativo · cortesia"
+	case paymentWithinRecentWindow(pendingPay, now):
+		return "Pix pendente"
+	default:
+		return "Vencido"
+	}
 }
 
 func grantDailyCourtesy(state *State, username, mac string, now time.Time) int {
