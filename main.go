@@ -271,7 +271,9 @@ func (a *App) loop() {
 			a.reconcile()
 			a.cleanup()
 		}
-		if n%360 == 0 {
+		// Atualiza a presença dos aparelhos a cada 15 s. A reconciliação
+		// de pagamentos e bindings continua no intervalo próprio de 30 s.
+		if n%3 == 0 {
 			a.refreshDeviceStatus()
 		}
 	}
@@ -1415,7 +1417,7 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 			"days": set.PlanDays, "providers": names},
 		"max_devices": 3, "daily_courtesy": courtesySnapshot, "dev": a.dev,
 		"current_role": func() string { if a.isSuperAdmin(r) { return "admin" }; return "moderator" }(),
-		"connected_checked_at": checkedAt, "connected_check_interval_seconds": int((30*time.Minute).Seconds()),
+		"connected_checked_at": checkedAt, "connected_check_interval_seconds": 15,
 	})
 }
 
