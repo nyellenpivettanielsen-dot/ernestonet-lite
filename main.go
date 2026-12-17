@@ -699,7 +699,7 @@ func (a *App) apiRegister(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "Esse usuário já existe")
 		return
 	}
-	a.st.S.Accounts[u] = &Account{Username: u, Name: name, Phone: phone, Email: email, Pass: hash, DeviceLimit: 2, Created: time.Now()}
+	a.st.S.Accounts[u] = &Account{Username: u, Name: name, Phone: phone, Email: email, Pass: hash, DeviceLimit: 1, Created: time.Now()}
 	err := a.st.save()
 	a.st.mu.Unlock()
 	if err != nil {
@@ -765,7 +765,7 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	}
 
 	limit := acc.DeviceLimit
-	if limit < 1 { limit = 2 }
+	if limit < 1 { limit = 1 }
 	if limit > 3 { limit = 3 }
 	approved := 0
 	for _, d := range acc.Devices {
