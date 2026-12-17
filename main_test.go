@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestPBKDF2Vector(t *testing.T) {
@@ -112,4 +113,16 @@ func TestLegacyDevicesArePreservedDuringMigration(t *testing.T) {
 	acc:=st.S.Accounts["cliente"]
 	if acc.DeviceLimit!=2 {t.Fatalf("legacy limit=%d, want 2",acc.DeviceLimit)}
 	if len(acc.Devices)!=2 || acc.Devices[0].Status!="approved" || acc.Devices[1].Status!="approved" {t.Fatalf("legacy devices not preserved: %#v",acc.Devices)}
+}
+
+
+func TestDailyCourtesyOncePerBrasiliaDay(t *testing.T) {
+	state:=&State{}
+	first:=time.Date(2026,12,17,12,0,0,0,time.FixedZone("BRT",-3*60*60))
+	if got:=grantDailyCourtesy(state,"cliente","AA:BB:CC:00:00:01",first);got!=10{t.Fatalf("first courtesy=%d, want 10",got)}
+	if got:=grantDailyCourtesy(state,"cliente","AA:BB:CC:00:00:02",first.Add(5*time.Minute));got!=0{t.Fatalf("second same-day courtesy=%d, want 0",got)}
+	if !state.Windows["AA:BB:CC:00:00:02"].IsZero(){t.Fatal("second MAC must not receive a renewed courtesy window")}
+	nextDay:=first.Add(24*time.Hour)
+	if got:=grantDailyCourtesy(state,"cliente","AA:BB:CC:00:00:02",nextDay);got!=10{t.Fatalf("next-day courtesy=%d, want 10",got)}
+	if state.DailyCourtesy["cliente"].Date!="2026-12-18"{t.Fatalf("stored local date=%s",state.DailyCourtesy["cliente"].Date)}
 }
