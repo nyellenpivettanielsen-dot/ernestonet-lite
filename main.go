@@ -782,7 +782,7 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 		if other == acc { continue }
 		keep := other.Devices[:0]
 		for _, od := range other.Devices {
-			if od.MAC != mac { keep = append(keep, od) }
+			if normMAC(od.MAC) != mac { keep = append(keep, od) }
 		}
 		other.Devices = keep
 	}
@@ -793,7 +793,7 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 		approvedAt = now
 	}
 	for _, d := range acc.Devices {
-		if id != "" && d.ID == id && d.MAC != mac { id = ""; break }
+		if id != "" && d.ID == id && normMAC(d.MAC) != mac { id = ""; break }
 	}
 	if id == "" { id = randHex(16) }
 	acc.Devices = append(acc.Devices, Device{
