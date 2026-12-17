@@ -104,6 +104,10 @@
     }
     $('#formLogin').hidden = true;
     $('#panel').hidden = false;
+    var isSuper = o.current_role === 'admin';
+    document.querySelector('h1').textContent = isSuper ? 'ErnestoNet — Administração' : 'ErnestoNet — Moderador';
+    var backupLink = document.querySelector('a[href="/admin/api/backup"]');
+    if (backupLink) { var bb=backupLink.querySelector('button'); bb.disabled=!isSuper; bb.title=isSuper?'':'Somente o administrador principal pode fazer backup'; backupLink.style.pointerEvents=isSuper?'':'none'; backupLink.style.opacity=isSuper?'':'0.5'; backupLink.setAttribute('aria-disabled',String(!isSuper)); }
     // Indicadores visuais calculados com os dados do endpoint já existente.
     var activeCount = (o.accounts || []).filter(function (a) { return a.active && !a.blocked; }).length;
     var connectedCount = (o.connected_devices || []).filter(function (d) { return d.connected === true; }).length;
@@ -125,25 +129,17 @@
     if (document.activeElement !== $('#sprice')) $('#sprice').value = (o.settings.price / 100).toFixed(2).replace('.', ',');
     $('#tokState').textContent = o.settings.has_token ? '(configurado)' : '(NÃO configurado)';
 
-    var connected = o.connected_devices || [];
-    $('#connectedCount').textContent = '(' + connected.length + ')';
-    $('#connectedMsg').textContent = o.connected_error || '';
-    var ctb = $('#connected');
-    renderPaged('connected', ctb, $('#connectedPager'), connected, function (d) {
-      var paymentClass = d.payment_status.indexOf('Pix pago') >= 0 || d.payment_status.indexOf('Pago · em dia') === 0 ? 'on'
-        : d.payment_status.indexOf('Bloqueado') >= 0 || d.payment_status === 'Vencido' ? 'off' : '';
-      var online = d.connected === true;
-      return el('tr', {},
-        el('td', {}, el('strong', {}, d.name), el('br'), el('span', { class: 'hint' }, d.username)),
-        el('td', {}, d.device_name),
-        el('td', {}, el('code', {}, d.mac)),
-        el('td', {}, d.ip || '—'),
-        el('td', {}, el('span', { class: 'pill ' + (online ? 'on' : 'off') }, online ? 'Conectado' : 'Desconectado')),
-        el('td', {}, d.uptime || (online ? 'Tempo não informado pelo Hotspot' : '—')),
-        el('td', {}, el('span', { class: 'pill ' + paymentClass }, d.payment_status)),
-        el('td', {}, fmt(d.expiry)));
-    }, 8, 'Nenhum aparelho cadastrado.');
-
+    var connected=o.connected_devices||[], grouped={};
+    connected.forEach(function(d){var k=d.username||('unknown:'+d.name);if(!grouped[k])grouped[k]={username:d.username,name:d.name,devices:[],payment_status:d.payment_status,expiry:d.expiry};grouped[k].devices.push(d);});
+    var users=Object.keys(grouped).sort().map(function(k){return grouped[k];});
+    $('#connectedCount').textContent='('+users.length+' usuários · '+connected.length+' aparelhos)';
+    $('#connectedMsg').textContent=o.connected_error||'';
+    renderPaged('connected',$('#connected'),$('#connectedPager'),users,function(u){
+      var ds=el('div',{});
+      u.devices.forEach(function(d){ds.appendChild(el('div',{},el('strong',{},d.device_name||'Aparelho'),' · ',el('code',{},d.mac||'—'),' · ',el('span',{class:'pill '+(d.connected?'on':'off')},d.connected?'Conectado':'Desconectado'),' · IP: ',d.ip||'—',' · Tempo: ',d.uptime||'—'));});
+      var pc=u.payment_status.indexOf('Acesso ativo')===0?'on':(u.payment_status==='Vencido'||u.payment_status.indexOf('Bloqueado')>=0?'off':'');
+      return el('tr',{},el('td',{},el('strong',{},u.name||'Não identificado'),el('br'),el('span',{class:'hint'},u.username||'—')),el('td',{},ds),el('td',{},el('span',{class:'pill '+pc},u.payment_status||'—')),el('td',{},fmt(u.expiry)));
+    },4,'Nenhum usuário com aparelho cadastrado.');
 
     var connectedMACs = {};
     connected.forEach(function(d){ connectedMACs[String(d.mac||'').toUpperCase()] = true; });
@@ -166,6 +162,10 @@
       var status = a.blocked ? el('span', { class: 'pill off' }, 'bloqueado')
         : a.active ? el('span', { class: 'pill on' }, 'ativo') : el('span', { class: 'pill' }, 'sem acesso');
       var actions = el('div', { class: 'row' },
+        isSuper ? el('button', { type: 'button', class: 'sec sm', onclick: function () {
+          var promote=a.role!=='moderator'; if(!confirm((promote?'Promover ':'Remover função de moderador de ')+a.username+'?'))return;
+          run(function(){return api('/admin/api/promote',{username:a.username,promote:promote});},promote?'Usuário promovido a moderador.':'Moderador rebaixado a cliente.');
+        } },a.role==='moderator'?'Remover moderador':'Promover a moderador') : null,
         el('button', { type: 'button', class: 'sm ' + (a.blocked ? '' : 'danger'), onclick: function () {
           run(function () { return api('/admin/api/block', { username: a.username, blocked: !a.blocked }); });
         } }, a.blocked ? 'Liberar' : 'Bloquear'),
@@ -188,7 +188,7 @@
           run(function () { return api('/admin/api/password', { username: a.username, password: p }); });
         } }, 'Senha'));
       return el('tr', {},
-        el('td', {}, el('strong', {}, a.username)),
+        el('td', {}, el('strong', {}, a.username), a.role==='moderator'?el('div',{class:'pill'},'Moderador'):null),
         el('td', {}, a.name, el('br'), el('span', { class: 'hint' }, a.phone + ' · ' + a.email)),
         el('td', {}, status, el('br'), el('span', { class: 'hint' }, 'Plano de ' + (a.plan_days || 30) + ' dias'), el('br'), el('span', { class: 'hint' }, 'até ' + fmt(a.expiry))),
         el('td', {}, devs),

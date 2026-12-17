@@ -186,6 +186,11 @@ type App struct {
 	qr  map[string]Charge
 
 	lastCheck map[string]time.Time // usado só pelo laço de pagamentos
+
+	deviceStatusMu sync.RWMutex
+	deviceStatus []ActiveDevice
+	deviceStatusErr string
+	deviceStatusAt time.Time
 }
 
 func main() {
@@ -256,6 +261,7 @@ func main() {
 
 func (a *App) loop() {
 	a.reconcile()
+	a.refreshDeviceStatus()
 	t := time.NewTicker(5 * time.Second)
 	n := 0
 	for range t.C {
@@ -265,7 +271,30 @@ func (a *App) loop() {
 			a.reconcile()
 			a.cleanup()
 		}
+		if n%360 == 0 {
+			a.refreshDeviceStatus()
+		}
 	}
+}
+
+func (a *App) refreshDeviceStatus() {
+	devices, err := a.rt.ListActiveDevices()
+	a.deviceStatusMu.Lock()
+	defer a.deviceStatusMu.Unlock()
+	a.deviceStatusAt = time.Now()
+	if err != nil {
+		a.deviceStatusErr = err.Error()
+		log.Printf("verificação de dispositivos conectados: %v", err)
+		return
+	}
+	a.deviceStatus = append([]ActiveDevice(nil), devices...)
+	a.deviceStatusErr = ""
+}
+
+func (a *App) deviceStatusSnapshot() ([]ActiveDevice, string, time.Time) {
+	a.deviceStatusMu.RLock()
+	defer a.deviceStatusMu.RUnlock()
+	return append([]ActiveDevice(nil), a.deviceStatus...), a.deviceStatusErr, a.deviceStatusAt
 }
 
 func (a *App) cleanup() {
@@ -562,18 +591,23 @@ func (a *App) adminNet(r *http.Request) bool {
 	return false
 }
 
+func (a *App) adminSession(r *http.Request) *session {
+	if !a.adminNet(r) { return nil }; return a.getSession(r, "ernesto_a", true)
+}
+const superAdminSessionUser = "__ernestonet_superadmin__"
+
+func (a *App) isSuperAdmin(r *http.Request) bool { s:=a.adminSession(r); return s!=nil && s.user==superAdminSessionUser }
 func (a *App) adminOnly(h http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !a.adminNet(r) {
-			fail(w, 403, "acesso administrativo só pela rede interna")
-			return
-		}
-		if a.getSession(r, "ernesto_a", true) == nil {
-			fail(w, 401, "faça login como administrador")
-			return
-		}
-		h(w, r)
-	}
+ return func(w http.ResponseWriter,r *http.Request) {
+  if !a.adminNet(r) { fail(w,403,"acesso administrativo só pela rede interna"); return }
+  if a.adminSession(r)==nil { fail(w,401,"faça login como administrador"); return }; h(w,r)
+ }
+}
+func (a *App) superAdminOnly(h http.HandlerFunc) http.HandlerFunc {
+ return func(w http.ResponseWriter,r *http.Request) {
+  if !a.adminNet(r) { fail(w,403,"acesso administrativo só pela rede interna"); return }
+  if !a.isSuperAdmin(r) { fail(w,403,"somente o administrador principal pode realizar esta ação"); return }; h(w,r)
+ }
 }
 
 func (a *App) routes() http.Handler {
@@ -632,7 +666,8 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/admin/api/password", method("POST", a.adminOnly(a.adminPassword)))
 	mux.HandleFunc("/admin/api/settings", method("POST", a.adminOnly(a.adminSettings)))
 	mux.HandleFunc("/admin/api/test", method("POST", a.adminOnly(a.adminTest)))
-	mux.HandleFunc("/admin/api/backup", method("GET", a.adminOnly(a.adminBackup)))
+	mux.HandleFunc("/admin/api/backup", method("GET", a.superAdminOnly(a.adminBackup)))
+	mux.HandleFunc("/admin/api/promote", method("POST", a.superAdminOnly(a.adminPromote)))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -1144,16 +1179,12 @@ func (a *App) adminLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	hu, hp := sha256.Sum256([]byte(in.Username)), sha256.Sum256([]byte(in.Password))
 	wu, wp := sha256.Sum256([]byte(a.cfg.AdminUser)), sha256.Sum256([]byte(a.cfg.AdminPass))
-	okU := subtle.ConstantTimeCompare(hu[:], wu[:])
-	okP := subtle.ConstantTimeCompare(hp[:], wp[:])
-	if okU&okP != 1 {
-		a.rl.fail(key)
-		fail(w, 401, "Usuário ou senha inválidos")
-		return
-	}
-	a.rl.reset(key)
-	a.newSession(w, r, "ernesto_a", "admin", true, 8*time.Hour)
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	okU := subtle.ConstantTimeCompare(hu[:], wu[:]); okP := subtle.ConstantTimeCompare(hp[:], wp[:])
+	if okU&okP==1 { a.rl.reset(key); a.newSession(w,r,"ernesto_a",superAdminSessionUser,true,8*time.Hour); writeJSON(w,200,map[string]any{"ok":true,"role":"admin"}); return }
+	a.st.mu.Lock(); ac:=a.st.S.Accounts[strings.ToLower(strings.TrimSpace(in.Username))]
+	valid:=ac!=nil && !ac.Blocked && ac.Role=="moderator" && checkPass(in.Password,ac.Pass); username:=""; if valid { username=ac.Username }; a.st.mu.Unlock()
+	if !valid { a.rl.fail(key); fail(w,401,"Usuário ou senha inválidos"); return }
+	a.rl.reset(key); a.newSession(w,r,"ernesto_a",username,true,8*time.Hour); writeJSON(w,200,map[string]any{"ok":true,"role":"moderator"})
 }
 
 func (a *App) adminLogout(w http.ResponseWriter, r *http.Request) {
@@ -1179,6 +1210,7 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		DeviceLimit int `json:"device_limit"`
 		PlanDays int `json:"plan_days"`
 		Created time.Time `json:"created"`
+		Role string `json:"role"`
 	}
 	accs := []accView{}
 	pays := []*Payment{}
@@ -1186,7 +1218,7 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	for _, ac := range a.st.S.Accounts {
 		devs := append([]Device{}, ac.Devices...)
 		accs = append(accs, accView{ac.Username, ac.Name, ac.Phone, ac.Email, ac.Blocked,
-			!ac.Blocked && ac.Expiry.After(now), ac.Expiry, devs, ac.DeviceLimit, a.st.S.Settings.PlanDays, ac.Created})
+			!ac.Blocked && ac.Expiry.After(now), ac.Expiry, devs, ac.DeviceLimit, a.st.S.Settings.PlanDays, ac.Created, ac.Role})
 	}
 	// Somente cobranças ainda pendentes expiram visualmente após 60 minutos.
 	// Pagamentos aprovados, failed e review permanecem no histórico sem limite.
@@ -1235,7 +1267,9 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 
 	connected := []map[string]any{}
 	seenMAC := map[string]bool{}
-	activeDevices, activeErr := a.rt.ListActiveDevices()
+	activeDevices, activeErrText, checkedAt := a.deviceStatusSnapshot()
+	var activeErr error
+	if activeErrText != "" { activeErr = errors.New(activeErrText) }
 	if activeErr == nil {
 		for _, d := range activeDevices {
 			ac := accountByUser[d.Username]
@@ -1290,6 +1324,8 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		"settings": map[string]any{"provider": set.Provider, "has_token": hasToken, "price": set.PriceCents,
 			"days": set.PlanDays, "providers": names},
 		"max_devices": 3, "daily_courtesy": courtesySnapshot, "dev": a.dev,
+		"current_role": func() string { if a.isSuperAdmin(r) { return "admin" }; return "moderator" }(),
+		"connected_checked_at": checkedAt, "connected_check_interval_seconds": int((30*time.Minute).Seconds()),
 	})
 }
 
@@ -1601,6 +1637,17 @@ func (a *App) adminTest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"message": msg})
 }
 
+func (a *App) adminPromote(w http.ResponseWriter, r *http.Request) {
+ var in struct { Username string `json:"username"`; Promote bool `json:"promote"` }
+ if !readJSON(w,r,&in){return}; u:=strings.ToLower(strings.TrimSpace(in.Username))
+ a.st.mu.Lock(); defer a.st.mu.Unlock(); ac:=a.st.S.Accounts[u]
+ if ac==nil { fail(w,404,"cliente não encontrado"); return }
+ if in.Promote { ac.Role="moderator" } else {
+  if ac.Role!="moderator" { fail(w,409,"este usuário não é moderador"); return }; ac.Role=""
+  a.smu.Lock(); for token,sess:=range a.sessions { if sess.admin && sess.user==u { delete(a.sessions,token) } }; a.smu.Unlock()
+ }
+ if err:=a.st.save();err!=nil { fail(w,500,"não foi possível salvar a alteração"); return }; writeJSON(w,200,map[string]bool{"ok":true})
+}
 func (a *App) adminBackup(w http.ResponseWriter, r *http.Request) {
 	a.st.mu.Lock()
 	b, err := json.MarshalIndent(&a.st.S, "", " ")

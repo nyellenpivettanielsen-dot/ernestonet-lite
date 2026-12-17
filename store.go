@@ -36,6 +36,7 @@ type Account struct {
 	Email    string    `json:"email"`
 	Pass     string    `json:"pass"`
 	Blocked  bool      `json:"blocked"`
+	Role     string    `json:"role,omitempty"`
 	Expiry   time.Time `json:"expiry"`
 	Devices     []Device  `json:"devices"`
 	DeviceLimit int       `json:"device_limit"`
