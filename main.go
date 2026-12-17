@@ -1265,7 +1265,14 @@ func (a *App) adminDeviceBlock(w http.ResponseWriter,r *http.Request) {
 		d:=&acc.Devices[i]
 		if d.MAC!=mac {continue}
 		if d.Status=="pending" {a.st.mu.Unlock();fail(w,409,"Aparelho ainda aguarda aprovação ou recusa.");return}
-		if in.Blocked {d.Status="blocked"} else {d.Status="approved";if d.Approved.IsZero(){d.Approved=time.Now()}}
+		if in.Blocked {
+			d.Status="blocked"
+		} else {
+			approved:=0
+			for _,other:=range acc.Devices {if other.Status==""||other.Status=="approved"{approved++}}
+			if approved>=acc.DeviceLimit || approved>=3 {a.st.mu.Unlock();fail(w,409,"Não há vaga autorizada disponível. Aumente o limite antes de desbloquear.");return}
+			d.Status="approved";if d.Approved.IsZero(){d.Approved=time.Now()}
+		}
 		found=true
 		break
 	}
