@@ -737,13 +737,15 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 			if name!="" {d.Name=name}
 			if d.Status=="" {d.Status="approved"; changed=true}
 			// Remove cadastro duplicado do mesmo MAC em outras contas.
+			ownershipChanged := false
 			for _, other := range a.st.S.Accounts {
 				if other == acc { continue }
 				keep := other.Devices[:0]
 				for _, od := range other.Devices { if od.MAC != mac { keep = append(keep,od) } }
+				if len(keep) != len(other.Devices) { ownershipChanged = true }
 				other.Devices = keep
 			}
-			if !changed { a.st.mu.Unlock(); return nil }
+			if !changed && !ownershipChanged { a.st.mu.Unlock(); return nil }
 			err:=a.st.save(); a.st.mu.Unlock()
 			if err==nil {go a.reconcile()}; return err
 		}
