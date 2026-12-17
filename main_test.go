@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"net"
-	"net/http"
 	"encoding/hex"
 	"os"
 	"path/filepath"
