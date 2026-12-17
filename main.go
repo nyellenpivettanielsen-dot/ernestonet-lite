@@ -953,6 +953,8 @@ var (
 // renameDevice usa o MAC como chave estável e, quando informado, confere também o ID.
 // Não consulta o MAC da conexão HTTP: o usuário pode renomear qualquer aparelho da própria conta.
 func (a *App) renameDevice(username, mac, id, name string) error {
+	mac = normMAC(mac)
+	name = strings.TrimSpace(name)
 	if mac == "" {
 		return errors.New("MAC inválido")
 	}
@@ -971,7 +973,7 @@ func (a *App) renameDevice(username, mac, id, name string) error {
 	}
 	for i := range acc.Devices {
 		d := &acc.Devices[i]
-		if d.MAC != mac {
+		if normMAC(d.MAC) != mac {
 			continue
 		}
 		if id != "" && d.ID != "" && d.ID != id {
