@@ -231,7 +231,7 @@ func TestAdminCanBlockAndUnblockIndividualDevice(t *testing.T) {
 }
 
 
-func TestPaymentsVisibleOnlyForLastSixtyMinutes(t *testing.T) {
+func TestOnlyPendingPaymentsExpireFromAdminListAfterSixtyMinutes(t *testing.T) {
 	now := time.Date(2026, 12, 17, 20, 0, 0, 0, time.FixedZone("BRT", -3*60*60))
 	tests := []struct {
 		name string
@@ -246,8 +246,8 @@ func TestPaymentsVisibleOnlyForLastSixtyMinutes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &Payment{Created: tt.created, Status: "pending"}
-			if got := paymentWithinRecentWindow(p, now); got != tt.want {
-				t.Fatalf("paymentWithinRecentWindow()=%v, want %v", got, tt.want)
+			if got := paymentVisibleInAdmin(p, now); got != tt.want {
+				t.Fatalf("paymentVisibleInAdmin()=%v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -269,5 +269,62 @@ func TestConnectedStatusDoesNotKeepOldPendingPix(t *testing.T) {
 	pending := &Payment{Status: "pending", Created: now.Add(-time.Hour-time.Second)}
 	if got := connectedPaymentStatus(account, nil, pending, now); got != "Vencido" {
 		t.Fatalf("status=%q, want expired when pending Pix is older than one hour", got)
+	}
+}
+
+
+func TestApprovedAndReviewPaymentsRemainVisibleAfterSixtyMinutes(t *testing.T) {
+	now := time.Date(2026, 12, 17, 20, 0, 0, 0, time.FixedZone("BRT", -3*60*60))
+	for _, status := range []string{"approved", "failed", "review"} {
+		p := &Payment{Created: now.Add(-48*time.Hour), Status: status}
+		if !paymentVisibleInAdmin(p, now) {
+			t.Fatalf("%s payment should remain visible", status)
+		}
+	}
+}
+
+type activeSessionRouter struct {
+	*MockRouter
+	active []ActiveDevice
+}
+func (r *activeSessionRouter) ListActiveDevices() ([]ActiveDevice, error) {
+	return r.active, nil
+}
+
+func TestChangedMACReusesOfflineApprovedSlotWhenWithinSimultaneousLimit(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	st.S.Accounts["cliente"] = &Account{Username:"cliente", DeviceLimit:2, Devices:[]Device{
+		{ID:"one", MAC:"AA:BB:CC:00:00:01", Name:"Celular antigo", Status:"approved"},
+		{ID:"two", MAC:"AA:BB:CC:00:00:02", Name:"Notebook", Status:"approved"},
+	}}
+	router := &activeSessionRouter{MockRouter:NewMockRouter(), active:[]ActiveDevice{
+		{Username:"cliente", MAC:"AA:BB:CC:00:00:02", Authenticated:true, Connected:true},
+		{Username:"cliente", MAC:"AA:BB:CC:00:00:03", Authenticated:true, Connected:true},
+	}}
+	a := &App{st:st, rt:router}
+	if err := a.addDevice("cliente","AA:BB:CC:00:00:03","browser-new","Celular novo"); err != nil { t.Fatal(err) }
+	devices := st.S.Accounts["cliente"].Devices
+	if len(devices)!=2 { t.Fatalf("device count=%d, want 2",len(devices)) }
+	if devices[0].MAC!="AA:BB:CC:00:00:03" || devices[0].Status!="approved" {
+		t.Fatalf("offline slot not reused: %#v",devices[0])
+	}
+	if devices[1].MAC!="AA:BB:CC:00:00:02" { t.Fatalf("active registered device unexpectedly changed: %#v",devices[1]) }
+}
+
+func TestChangedMACDoesNotExceedSimultaneousLimit(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	st.S.Accounts["cliente"] = &Account{Username:"cliente", DeviceLimit:1, Devices:[]Device{
+		{ID:"one", MAC:"AA:BB:CC:00:00:01", Status:"approved"},
+	}}
+	router := &activeSessionRouter{MockRouter:NewMockRouter(), active:[]ActiveDevice{
+		{Username:"cliente", MAC:"AA:BB:CC:00:00:01", Authenticated:true, Connected:true},
+		{Username:"cliente", MAC:"AA:BB:CC:00:00:02", Authenticated:true, Connected:true},
+	}}
+	a := &App{st:st, rt:router}
+	if err := a.addDevice("cliente","AA:BB:CC:00:00:02","browser-new","Outro"); err != nil { t.Fatal(err) }
+	if got:=st.S.Accounts["cliente"].Devices[1].Status; got!="pending" {
+		t.Fatalf("new MAC status=%q, want pending when concurrent sessions exceed limit",got)
 	}
 }
