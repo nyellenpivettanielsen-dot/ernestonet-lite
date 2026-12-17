@@ -565,7 +565,9 @@ func (a *App) adminNet(r *http.Request) bool {
 func (a *App) adminSession(r *http.Request) *session {
 	if !a.adminNet(r) { return nil }; return a.getSession(r, "ernesto_a", true)
 }
-func (a *App) isSuperAdmin(r *http.Request) bool { s:=a.adminSession(r); return s!=nil && s.user=="admin" }
+const superAdminSessionUser = "__ernestonet_superadmin__"
+
+func (a *App) isSuperAdmin(r *http.Request) bool { s:=a.adminSession(r); return s!=nil && s.user==superAdminSessionUser }
 func (a *App) adminOnly(h http.HandlerFunc) http.HandlerFunc {
  return func(w http.ResponseWriter,r *http.Request) {
   if !a.adminNet(r) { fail(w,403,"acesso administrativo só pela rede interna"); return }
@@ -1149,7 +1151,7 @@ func (a *App) adminLogin(w http.ResponseWriter, r *http.Request) {
 	hu, hp := sha256.Sum256([]byte(in.Username)), sha256.Sum256([]byte(in.Password))
 	wu, wp := sha256.Sum256([]byte(a.cfg.AdminUser)), sha256.Sum256([]byte(a.cfg.AdminPass))
 	okU := subtle.ConstantTimeCompare(hu[:], wu[:]); okP := subtle.ConstantTimeCompare(hp[:], wp[:])
-	if okU&okP==1 { a.rl.reset(key); a.newSession(w,r,"ernesto_a","admin",true,8*time.Hour); writeJSON(w,200,map[string]any{"ok":true,"role":"admin"}); return }
+	if okU&okP==1 { a.rl.reset(key); a.newSession(w,r,"ernesto_a",superAdminSessionUser,true,8*time.Hour); writeJSON(w,200,map[string]any{"ok":true,"role":"admin"}); return }
 	a.st.mu.Lock(); ac:=a.st.S.Accounts[strings.ToLower(strings.TrimSpace(in.Username))]
 	valid:=ac!=nil && !ac.Blocked && ac.Role=="moderator" && checkPass(in.Password,ac.Pass); username:=""; if valid { username=ac.Username }; a.st.mu.Unlock()
 	if !valid { a.rl.fail(key); fail(w,401,"Usuário ou senha inválidos"); return }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"net"
+	"net/http"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -357,3 +359,44 @@ func TestAddDeviceDoesNotOverwriteCustomNameOnReconnect(t *testing.T) {
 	if err := a.addDevice("cliente", "aa:bb:cc:00:00:01", "phone-id", "Nome automático"); err != nil { t.Fatal(err) }
 	if got := st.S.Accounts["cliente"].Devices[0].Name; got != "Meu celular" { t.Fatalf("reconnect overwrote custom name: %q", got) }
 }
+
+
+func TestModeratorRoleDoesNotGrantFreeInternet(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	now := time.Now()
+	st.S.Accounts["moderador"] = &Account{Username:"moderador", Role:"moderator", Expiry:now.Add(-time.Hour), Devices:[]Device{{MAC:"AA:BB:CC:00:00:11", Status:"approved"}}}
+	router := NewMockRouter()
+	a := &App{st:st, rt:router}
+	a.reconcile()
+	bindings, err := router.ListBindings()
+	if err != nil { t.Fatal(err) }
+	if len(bindings) != 0 { t.Fatalf("expired moderator received free internet: %#v", bindings) }
+	st.mu.Lock()
+	st.S.Accounts["moderador"].Expiry = now.Add(24*time.Hour)
+	st.mu.Unlock()
+	a.reconcile()
+	bindings, err = router.ListBindings()
+	if err != nil { t.Fatal(err) }
+	if len(bindings) != 1 || bindings[0].MAC != "AA:BB:CC:00:00:11" { t.Fatalf("current moderator should receive internet: %#v", bindings) }
+}
+
+func TestSuperAdminIdentityDoesNotDependOnConfiguredUsername(t *testing.T) {
+	_, cidr, err := net.ParseCIDR("192.168.88.0/24")
+	if err != nil { t.Fatal(err) }
+	a := &App{cfg:&Config{AdminNets:[]*net.IPNet{cidr}}, sessions:map[string]*session{}}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "192.168.88.10:1234"
+	a.newSession(rec, req, "ernesto_a", superAdminSessionUser, true, time.Hour)
+	cookies := rec.Result().Cookies()
+	if len(cookies)==0 { t.Fatal("admin session cookie was not created") }
+	req.AddCookie(cookies[0])
+	if !a.isSuperAdmin(req) { t.Fatal("principal administrator was not recognized") }
+	token := cookies[0].Value
+	a.smu.Lock()
+	a.sessions[token] = &session{user:"moderador", admin:true, exp:time.Now().Add(time.Hour)}
+	a.smu.Unlock()
+	if a.isSuperAdmin(req) { t.Fatal("moderator was incorrectly recognized as principal administrator") }
+}
+
