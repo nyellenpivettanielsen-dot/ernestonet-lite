@@ -108,7 +108,8 @@
     o.accounts.forEach(function (a) {
       var devs = el('div', {});
       a.devices.forEach(function (d) {
-        devs.appendChild(el('div', {}, el('code', {}, d.mac), ' ',
+        devs.appendChild(el('div', {}, el('strong', {}, d.name || 'Aparelho sem nome'), ' ',
+          el('code', {}, d.mac), ' ', el('span',{class:'hint'},d.status==='pending'?'(pendente)':'(autorizado)'), ' ',
           el('button', { type: 'button', class: 'sec sm', title: 'Remover aparelho', onclick: function () {
             if (confirm('Remover ' + d.mac + ' de ' + a.username + '?')) run(function () { return api('/admin/api/device/remove', { username: a.username, mac: d.mac }); });
           } }, '✕')));
@@ -129,6 +130,11 @@
           if (confirm('Cortar o acesso de ' + a.username + ' agora?')) run(function () { return api('/admin/api/grant', { username: a.username, days: 0 }); });
         } }, 'Cortar'),
         el('button', { type: 'button', class: 'sec sm', onclick: function () {
+          var lim = prompt('Limite de aparelhos autorizados (1 a 3):', String(a.device_limit || 2));
+          if (lim === null) return;
+          run(function () { return api('/admin/api/device/limit', { username: a.username, limit: parseInt(lim,10) }); });
+        } }, 'Limite'),
+        el('button', { type: 'button', class: 'sec sm', onclick: function () {
           var p = prompt('Nova senha para ' + a.username + ' (mínimo 8 caracteres):');
           if (!p) return;
           run(function () { return api('/admin/api/password', { username: a.username, password: p }); });
@@ -140,6 +146,26 @@
         el('td', {}, devs),
         el('td', {}, actions)));
     });
+
+    var rq = $('#requests');
+    rq.replaceChildren();
+    var pending = [];
+    o.accounts.forEach(function(ac){ (ac.devices||[]).forEach(function(d){if(d.status==='pending')pending.push({account:ac,device:d});});});
+    pending.forEach(function(x){
+      rq.appendChild(el('tr',{},
+        el('td',{},x.account.username),
+        el('td',{},x.device.name||'Aparelho sem nome'),
+        el('td',{},el('code',{},x.device.mac)),
+        el('td',{},fmt(x.device.requested)),
+        el('td',{},el('button',{type:'button',class:'sm',onclick:function(){run(function(){return api('/admin/api/device/decision',{username:x.account.username,mac:x.device.mac,approve:true});},'Aparelho aprovado.');}},'Aprovar'),' ',
+          el('button',{type:'button',class:'sec sm',onclick:function(){run(function(){return api('/admin/api/device/decision',{username:x.account.username,mac:x.device.mac,approve:false});},'Solicitação recusada.');}},'Recusar'))));
+    });
+    if(!pending.length)rq.appendChild(el('tr',{},el('td',{colspan:'5',class:'hint'},'Nenhuma solicitação pendente.')));
+    var cb=$('#courtesy');cb.replaceChildren();
+    (o.daily_courtesy||[]).forEach(function(x){
+      cb.appendChild(el('tr',{},el('td',{},x.username),el('td',{},x.date),el('td',{},el('code',{},x.mac)),el('td',{},fmt(x.granted)),el('td',{},fmt(x.until))));
+    });
+    if(!(o.daily_courtesy||[]).length)cb.appendChild(el('tr',{},el('td',{colspan:'5',class:'hint'},'Nenhuma cortesia registrada.')));
 
     var pb = $('#pays');
     pb.replaceChildren();
