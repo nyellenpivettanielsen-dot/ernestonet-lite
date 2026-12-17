@@ -232,7 +232,7 @@
     if (name === null) return;
     try {
       var r = await api('/api/device/add', { id: deviceIdentity(), name: name });
-      say(r.status === 'solicitado' ? 'Solicitação enviada. Aguarde a aprovação do administrador.' : 'Aparelho cadastrado.', true);
+      say(r.status === 'pending' ? 'Solicitação enviada. Aguarde a aprovação do administrador.' : 'Aparelho autorizado e cadastrado.', true);
       load();
     } catch (e) { say(e.message); }
   });
