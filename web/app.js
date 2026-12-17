@@ -112,14 +112,18 @@
     var list = $('#devs');
     list.replaceChildren();
     me.devices.forEach(function (d) {
+      // Captura a identidade desta linha; nunca usa índice/posição da lista.
+      var deviceMac = String(d.mac || '').toUpperCase();
+      var deviceId = String(d.id || '');
       var label = d.name || 'Aparelho sem nome';
       var state = d.status === 'pending' ? ' · aguardando aprovação' : d.status === 'blocked' ? ' · bloqueado pelo administrador' : ' · autorizado';
       list.appendChild(el('div', { class: 'dev' },
         el('span', {}, el('strong', {}, label), ' ', el('code', {}, d.mac), d.current ? ' (este aparelho)' : '', el('span',{class:'hint'},state)),
         el('button', { type: 'button', class: 'sec sm', onclick: async function () {
-          var name = prompt('Nome deste aparelho:', d.name || 'Meu aparelho');
+          var name = prompt('Nome deste aparelho (' + deviceMac + '):', d.name || 'Meu aparelho');
           if (name === null) return;
-          try { await api('/api/device/rename', { mac: d.mac, id: d.id || '', name: name }); say('Nome do aparelho atualizado.', true); load(); }
+          if (!deviceMac) { say('Não foi possível identificar o MAC deste aparelho. Atualize a página.'); return; }
+          try { await api('/api/device/rename', { mac: deviceMac, id: deviceId, name: name }); say('Nome do aparelho atualizado.', true); load(); }
           catch (e) { say(e.message); }
         } }, 'Renomear'),
         el('button', { type: 'button', class: 'sec sm', onclick: function () { removeDev(d.mac); } }, 'Remover')));

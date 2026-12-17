@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -303,4 +304,56 @@ type activeSessionRouter struct {
 }
 func (r *activeSessionRouter) ListActiveDevices() ([]ActiveDevice, error) {
 	return r.active, nil
+}
+
+
+func TestRenameDeviceWithThreeDevicesChangesOnlyMACAndIDMatch(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	st.S.Accounts["cliente"] = &Account{Username:"cliente", Devices:[]Device{
+		{ID:"celular-id", MAC:"AA:BB:CC:00:00:01", Name:"Celular", Status:"approved"},
+		{ID:"notebook-id", MAC:"AA:BB:CC:00:00:02", Name:"Notebook", Status:"approved"},
+		{ID:"tablet-id", MAC:"AA:BB:CC:00:00:03", Name:"Tablet", Status:"approved"},
+	}}
+	a := &App{st:st, rt:NewMockRouter()}
+	if err := a.renameDevice("cliente", "aa:bb:cc:00:00:02", "notebook-id", "Notebook de trabalho"); err != nil { t.Fatal(err) }
+	got := st.S.Accounts["cliente"].Devices
+	want := []string{"Celular", "Notebook de trabalho", "Tablet"}
+	for i := range want { if got[i].Name != want[i] { t.Fatalf("device %d name=%q, want %q; devices=%#v", i, got[i].Name, want[i], got) } }
+}
+
+func TestRenameDeviceRejectsMismatchedIdentityWithoutChangingAnotherDevice(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	st.S.Accounts["cliente"] = &Account{Username:"cliente", Devices:[]Device{
+		{ID:"one", MAC:"AA:BB:CC:00:00:01", Name:"Celular"},
+		{ID:"two", MAC:"AA:BB:CC:00:00:02", Name:"Notebook"},
+	}}
+	a := &App{st:st, rt:NewMockRouter()}
+	if err := a.renameDevice("cliente", "AA:BB:CC:00:00:02", "one", "Nome indevido"); !errors.Is(err, errDeviceIdentityMismatch) { t.Fatalf("error=%v, want identity mismatch", err) }
+	got := st.S.Accounts["cliente"].Devices
+	if got[0].Name != "Celular" || got[1].Name != "Notebook" { t.Fatalf("a mismatched request changed a device: %#v", got) }
+}
+
+func TestRenameDeviceUsesIDToDisambiguateLegacyDuplicateMAC(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	st.S.Accounts["cliente"] = &Account{Username:"cliente", Devices:[]Device{
+		{ID:"legacy-one", MAC:"AA:BB:CC:00:00:01", Name:"Registro antigo"},
+		{ID:"legacy-two", MAC:"aa:bb:cc:00:00:01", Name:"Registro correto"},
+	}}
+	a := &App{st:st, rt:NewMockRouter()}
+	if err := a.renameDevice("cliente", "AA:BB:CC:00:00:01", "legacy-two", "Aparelho renomeado"); err != nil { t.Fatal(err) }
+	got := st.S.Accounts["cliente"].Devices
+	if got[0].Name != "Registro antigo" || got[1].Name != "Aparelho renomeado" { t.Fatalf("wrong duplicate MAC record changed: %#v", got) }
+	if err := a.renameDevice("cliente", "AA:BB:CC:00:00:01", "", "Sem identidade"); !errors.Is(err, errDeviceIdentityMismatch) { t.Fatalf("ambiguous rename error=%v, want identity mismatch", err) }
+}
+
+func TestAddDeviceDoesNotOverwriteCustomNameOnReconnect(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	st.S.Accounts["cliente"] = &Account{Username:"cliente", Devices:[]Device{{ID:"phone-id", MAC:"AA:BB:CC:00:00:01", Name:"Meu celular"}}}
+	a := &App{st:st, rt:NewMockRouter()}
+	if err := a.addDevice("cliente", "aa:bb:cc:00:00:01", "phone-id", "Nome automático"); err != nil { t.Fatal(err) }
+	if got := st.S.Accounts["cliente"].Devices[0].Name; got != "Meu celular" { t.Fatalf("reconnect overwrote custom name: %q", got) }
 }

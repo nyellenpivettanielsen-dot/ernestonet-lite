@@ -741,16 +741,18 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	}
 	for i := range acc.Devices {
 		d := &acc.Devices[i]
-		if d.MAC != mac { continue }
-		changed := name != "" && d.Name != name
-		if name != "" { d.Name = name }
+		if normMAC(d.MAC) != mac { continue }
+		// O nome é definido na primeira identificação; depois só a ação explícita
+		// de renomear pode alterá-lo. A consulta periódica não sobrescreve nomes.
+		changed := false
+		if d.Name == "" && name != "" { d.Name = name; changed = true }
 		if d.Status == "" { d.Status = "approved"; changed = true }
 		ownershipChanged := false
 		for _, other := range a.st.S.Accounts {
 			if other == acc { continue }
 			keep := other.Devices[:0]
 			for _, od := range other.Devices {
-				if od.MAC != mac { keep = append(keep, od) }
+				if normMAC(od.MAC) != mac { keep = append(keep, od) }
 			}
 			if len(keep) != len(other.Devices) { ownershipChanged = true }
 			other.Devices = keep
@@ -780,7 +782,7 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 		if other == acc { continue }
 		keep := other.Devices[:0]
 		for _, od := range other.Devices {
-			if od.MAC != mac { keep = append(keep, od) }
+			if normMAC(od.MAC) != mac { keep = append(keep, od) }
 		}
 		other.Devices = keep
 	}
@@ -791,7 +793,7 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 		approvedAt = now
 	}
 	for _, d := range acc.Devices {
-		if id != "" && d.ID == id && d.MAC != mac { id = ""; break }
+		if id != "" && d.ID == id && normMAC(d.MAC) != mac { id = ""; break }
 	}
 	if id == "" { id = randHex(16) }
 	acc.Devices = append(acc.Devices, Device{
@@ -950,44 +952,47 @@ var (
 	errDeviceIdentityMismatch = errors.New("identificação do aparelho não confere")
 )
 
-// renameDevice usa o MAC como chave estável e, quando informado, confere também o ID.
-// Não consulta o MAC da conexão HTTP: o usuário pode renomear qualquer aparelho da própria conta.
+// renameDevice localiza o registro pelo MAC e valida o ID quando fornecido.
+// Se houver MAC duplicado em dados antigos, o ID identifica a linha exata; sem
+// ID inequívoco, a operação falha em vez de renomear o aparelho errado.
 func (a *App) renameDevice(username, mac, id, name string) error {
 	mac = normMAC(mac)
+	id = strings.TrimSpace(id)
 	name = strings.TrimSpace(name)
-	if mac == "" {
-		return errors.New("MAC inválido")
-	}
-	if name == "" {
-		return errors.New("informe um nome para o aparelho")
-	}
-	if len([]rune(name)) > 40 {
-		return errors.New("o nome do aparelho deve ter até 40 caracteres")
-	}
+	if mac == "" { return errors.New("MAC inválido") }
+	if name == "" { return errors.New("informe um nome para o aparelho") }
+	if len([]rune(name)) > 40 { return errors.New("o nome do aparelho deve ter até 40 caracteres") }
 
 	a.st.mu.Lock()
 	defer a.st.mu.Unlock()
 	acc := a.st.S.Accounts[username]
-	if acc == nil {
-		return errors.New("conta não encontrada")
-	}
+	if acc == nil { return errors.New("conta não encontrada") }
+
+	match := -1
+	macMatches := 0
 	for i := range acc.Devices {
-		d := &acc.Devices[i]
-		if normMAC(d.MAC) != mac {
-			continue
+		if normMAC(acc.Devices[i].MAC) != mac { continue }
+		macMatches++
+		if id != "" {
+			if acc.Devices[i].ID == id { match = i; break }
+		} else if match == -1 {
+			match = i
 		}
-		if id != "" && d.ID != "" && d.ID != id {
-			return errDeviceIdentityMismatch
-		}
-		oldName := d.Name
-		d.Name = name
-		if err := a.st.save(); err != nil {
-			d.Name = oldName
-			return errors.New("não foi possível salvar o nome do aparelho")
-		}
-		return nil
 	}
-	return errDeviceNotFound
+	if match == -1 {
+		if macMatches > 0 { return errDeviceIdentityMismatch }
+		return errDeviceNotFound
+	}
+	if id == "" && macMatches > 1 { return errDeviceIdentityMismatch }
+
+	d := &acc.Devices[match]
+	oldName := d.Name
+	d.Name = name
+	if err := a.st.save(); err != nil {
+		d.Name = oldName
+		return errors.New("não foi possível salvar o nome do aparelho")
+	}
+	return nil
 }
 
 func (a *App) apiDeviceRemove(w http.ResponseWriter, r *http.Request) {
