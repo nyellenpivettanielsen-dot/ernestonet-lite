@@ -1100,10 +1100,8 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	for _, ac := range a.st.S.Accounts {
 		accountByUser[ac.Username] = ac
 		for _, d := range ac.Devices {
-			if d.Status == "" || d.Status == "approved" {
-				accountByMAC[d.MAC] = ac
-				if d.Name != "" { deviceNameByMAC[d.MAC] = d.Name }
-			}
+			accountByMAC[d.MAC] = ac
+			if d.Name != "" { deviceNameByMAC[d.MAC] = d.Name }
 		}
 	}
 	for _, p := range a.st.S.Payments {
@@ -1128,6 +1126,7 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	sort.Strings(names)
 
 	connected := []map[string]any{}
+	seenMAC := map[string]bool{}
 	activeDevices, activeErr := a.rt.ListActiveDevices()
 	if activeErr == nil {
 		for _, d := range activeDevices {
@@ -1148,11 +1147,33 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 			hostName := deviceNameByMAC[d.MAC]
 			if hostName == "" { hostName = d.HostName }
 			if hostName == "" { hostName = "Nome não informado pelo aparelho" }
+			seenMAC[d.MAC] = true
 			connected = append(connected, map[string]any{
 				"username": username, "name": customerName, "mac": d.MAC,
 				"ip": d.IP, "device_name": hostName, "uptime": d.Uptime,
 				"payment_status": paymentState, "expiry": expiry,
+				"connected": d.Connected, "connection_status": "Conectado",
 			})
+		}
+		// Inclui também os aparelhos cadastrados que não aparecem no Hotspot:
+		// eles ficam visíveis como desconectados, em vez de sumirem da tabela.
+		for _, ac := range accountByUser {
+			for _, dev := range ac.Devices {
+				if seenMAC[dev.MAC] { continue }
+				approvedPay := latestApprovedPayment[ac.Username]
+				pendingPay := latestPendingPayment[ac.Username]
+				hostName := dev.Name
+				if hostName == "" { hostName = "Nome não informado pelo aparelho" }
+				status := connectedPaymentStatus(ac, approvedPay, pendingPay, now)
+				if dev.Status == "pending" { status = "Aparelho aguardando aprovação" }
+				if dev.Status == "blocked" { status = "Aparelho bloqueado" }
+				connected = append(connected, map[string]any{
+					"username": ac.Username, "name": ac.Name, "mac": dev.MAC,
+					"ip": "—", "device_name": hostName, "uptime": "—",
+					"payment_status": status, "expiry": ac.Expiry,
+					"connected": false, "connection_status": "Desconectado",
+				})
+			}
 		}
 	}
 	writeJSON(w, 200, map[string]any{
