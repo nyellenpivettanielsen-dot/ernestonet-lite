@@ -129,7 +129,7 @@ func OpenStore(path string, defPrice, defDays int) (*Store, error) {
 	for _, acc := range st.S.Accounts {
 		if acc.DeviceLimit < 1 {
 			acc.DeviceLimit = len(acc.Devices)
-			if acc.DeviceLimit < 1 { acc.DeviceLimit = 1 }
+			if acc.DeviceLimit < 1 { acc.DeviceLimit = 2 }
 			if acc.DeviceLimit > 3 { acc.DeviceLimit = 3 }
 			migrated = true
 		}
