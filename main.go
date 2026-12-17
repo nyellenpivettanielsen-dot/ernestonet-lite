@@ -1074,12 +1074,16 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	hasToken := set.Tokens[set.Provider] != ""
 	courtesySnapshot := courtesyRecords(a.st.S.DailyCourtesy)
 	accountByMAC := make(map[string]*Account)
+	deviceNameByMAC := make(map[string]string)
 	accountByUser := make(map[string]*Account)
 	latestPayment := make(map[string]*Payment)
 	for _, ac := range a.st.S.Accounts {
 		accountByUser[ac.Username] = ac
 		for _, d := range ac.Devices {
-			if d.Status == "" || d.Status == "approved" { accountByMAC[d.MAC] = ac }
+			if d.Status == "" || d.Status == "approved" {
+				accountByMAC[d.MAC] = ac
+				if d.Name != "" { deviceNameByMAC[d.MAC] = d.Name }
+			}
 		}
 	}
 	for _, p := range a.st.S.Payments {
@@ -1127,10 +1131,9 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 					paymentState = "Vencido"
 				}
 			}
-			hostName := d.HostName
-			if hostName == "" {
-				hostName = "Nome não informado pelo aparelho"
-			}
+			hostName := deviceNameByMAC[d.MAC]
+			if hostName == "" { hostName = d.HostName }
+			if hostName == "" { hostName = "Nome não informado pelo aparelho" }
 			connected = append(connected, map[string]any{
 				"username": username, "name": customerName, "mac": d.MAC,
 				"ip": d.IP, "device_name": hostName, "uptime": d.Uptime,
