@@ -46,7 +46,7 @@ Sem `ROUTER_URL`, ele usa um roteador e um gateway **falsos** (o Pix "aprova" em
 | `ADMIN_CIDRS` | `192.168.88.0/24` | quem pode abrir o painel |
 | `PRICE_CENTS` / `PLAN_DAYS` | `1500` / `30` | valores iniciais (o preço depois muda no painel) |
 | `MAX_DEVICES` | `3` | teto absoluto de aparelhos; novas contas começam com limite 1, ajustável pelo administrador |
-| `PAY_WINDOW_MIN` / `PAY_WINDOW_COOLDOWN_MIN` | `10` / `360` | |
+| `PAY_WINDOW_MIN` / `PAY_WINDOW_COOLDOWN_MIN` | `10` / `360` | Mantidas por compatibilidade; a cortesia atual é 10 min por conta/dia de Brasília. |
 | `DATA_DIR` | `/data` | onde fica `state.json` |
 | `TLS_ADDR` | `:8443` | endereço/porta HTTPS adicional |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | vazio / vazio | caminhos do certificado e da chave PEM; devem ser definidos juntos. Ex.: `/data/tls.crt` e `/data/tls.key`. Se ambos ficarem vazios, HTTPS fica desligado e HTTP :8080 continua igual. |
