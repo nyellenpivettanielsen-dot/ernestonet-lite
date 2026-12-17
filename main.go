@@ -1039,8 +1039,9 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		Blocked  bool      `json:"blocked"`
 		Active   bool      `json:"active"`
 		Expiry   time.Time `json:"expiry"`
-		Devices  []Device  `json:"devices"`
-		Created  time.Time `json:"created"`
+		Devices []Device `json:"devices"`
+		DeviceLimit int `json:"device_limit"`
+		Created time.Time `json:"created"`
 	}
 	accs := []accView{}
 	pays := []*Payment{}
@@ -1048,7 +1049,7 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	for _, ac := range a.st.S.Accounts {
 		devs := append([]Device{}, ac.Devices...)
 		accs = append(accs, accView{ac.Username, ac.Name, ac.Phone, ac.Email, ac.Blocked,
-			!ac.Blocked && ac.Expiry.After(now), ac.Expiry, devs, ac.Created})
+			!ac.Blocked && ac.Expiry.After(now), ac.Expiry, devs, ac.DeviceLimit, ac.Created})
 	}
 	for _, p := range a.st.S.Payments {
 		cp := *p
@@ -1126,8 +1127,15 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		"accounts": accs, "payments": pays,
 		"settings": map[string]any{"provider": set.Provider, "has_token": hasToken, "price": set.PriceCents,
 			"days": set.PlanDays, "providers": names},
-		"max_devices": a.cfg.MaxDevices, "dev": a.dev,
+		"max_devices": 3, "daily_courtesy": courtesyRecords(a.st.S.DailyCourtesy), "dev": a.dev,
 	})
+}
+
+func courtesyRecords(records map[string]CourtesyRecord) []CourtesyRecord {
+	out:=make([]CourtesyRecord,0,len(records))
+	for _,v:=range records {out=append(out,v)}
+	sort.Slice(out,func(i,j int)bool{return out[i].Granted.After(out[j].Granted)})
+	return out
 }
 
 func errorString(err error) string {
