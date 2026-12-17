@@ -6,7 +6,7 @@ Portal de internet paga (Pix) para MikroTik, **tudo dentro do próprio roteador*
 ## O que faz
 
 - Cliente se cadastra (nome, telefone, e-mail, usuário, senha) e entra.
-- Cada conta começa com **2 aparelhos autorizados**. Um terceiro pode ser solicitado pelo cliente e só recebe internet após aprovação do administrador; o teto é **3**.
+- Cada conta começa com **1 aparelho autorizado**. Um terceiro pode ser solicitado pelo cliente e só recebe internet após aprovação do administrador; o teto é **3**.
 - O portal mantém um identificador persistente no navegador para reconhecer o cadastro, mas o MAC continua sendo observado pelo MikroTik e usado para aplicar a liberação/bloqueio na rede.
 - Paga **R$ 15,00 por 30 dias** (editável no painel) via **Pix Mercado Pago**.
 - O acesso só é liberado quando **o servidor confirma** o pagamento na API do Mercado Pago (valor, referência e moeda conferidos). Não usa webhook: o roteador é quem consulta, então CGNAT não atrapalha.
@@ -45,7 +45,7 @@ Sem `ROUTER_URL`, ele usa um roteador e um gateway **falsos** (o Pix "aprova" em
 | `ADMIN_USER` | `ernesto` | |
 | `ADMIN_CIDRS` | `192.168.88.0/24` | quem pode abrir o painel |
 | `PRICE_CENTS` / `PLAN_DAYS` | `1500` / `30` | valores iniciais (o preço depois muda no painel) |
-| `MAX_DEVICES` | `3` | teto absoluto de aparelhos; novas contas começam com limite 2, ajustável pelo administrador |
+| `MAX_DEVICES` | `3` | teto absoluto de aparelhos; novas contas começam com limite 1, ajustável pelo administrador |
 | `PAY_WINDOW_MIN` / `PAY_WINDOW_COOLDOWN_MIN` | `10` / `360` | |
 | `DATA_DIR` | `/data` | onde fica `state.json` |
 | `TLS_ADDR` | `:8443` | endereço/porta HTTPS adicional |
