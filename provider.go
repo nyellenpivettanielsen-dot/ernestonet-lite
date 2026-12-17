@@ -66,11 +66,9 @@ func (m *MercadoPago) call(ctx context.Context, token, method, path, idem string
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode >= 300 {
-		s := string(data)
-		if len(s) > 300 {
-			s = s[:300]
-		}
-		return fmt.Errorf("mercadopago HTTP %d: %s", resp.StatusCode, s)
+		// Não repassa o corpo do Mercado Pago: ele pode conter dados da cobrança
+		// ou detalhes internos que não devem aparecer na interface nem nos logs.
+		return fmt.Errorf("mercadopago HTTP %d", resp.StatusCode)
 	}
 	return json.Unmarshal(data, out)
 }
