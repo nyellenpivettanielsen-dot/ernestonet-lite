@@ -626,6 +626,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/admin/api/device/remove", method("POST", a.adminOnly(a.adminDeviceRemove)))
 	mux.HandleFunc("/admin/api/device/decision", method("POST", a.adminOnly(a.adminDeviceDecision)))
 	mux.HandleFunc("/admin/api/device/limit", method("POST", a.adminOnly(a.adminDeviceLimit)))
+	mux.HandleFunc("/admin/api/device/block", method("POST", a.adminOnly(a.adminDeviceBlock)))
 	mux.HandleFunc("/admin/api/grant", method("POST", a.adminOnly(a.adminGrant)))
 	mux.HandleFunc("/admin/api/password", method("POST", a.adminOnly(a.adminPassword)))
 	mux.HandleFunc("/admin/api/settings", method("POST", a.adminOnly(a.adminSettings)))
@@ -1245,6 +1246,30 @@ func (a *App) adminDeviceDecision(w http.ResponseWriter,r *http.Request) {
 	}
 	if found {_=a.st.save()};a.st.mu.Unlock()
 	if !found {fail(w,404,"solicitação não encontrada");return};go a.reconcile()
+	writeJSON(w,200,map[string]bool{"ok":true})
+}
+
+func (a *App) adminDeviceBlock(w http.ResponseWriter,r *http.Request) {
+	var in struct { Username string `json:"username"`; MAC string `json:"mac"`; Blocked bool `json:"blocked"` }
+	if !readJSON(w,r,&in){return}
+	mac:=normMAC(in.MAC);if mac==""{fail(w,400,"MAC inválido");return}
+	a.st.mu.Lock()
+	acc:=a.st.S.Accounts[in.Username]
+	if acc==nil{a.st.mu.Unlock();fail(w,404,"conta não encontrada");return}
+	found:=false
+	for i:=range acc.Devices {
+		d:=&acc.Devices[i]
+		if d.MAC!=mac {continue}
+		if d.Status=="pending" {a.st.mu.Unlock();fail(w,409,"Aparelho ainda aguarda aprovação ou recusa.");return}
+		if in.Blocked {d.Status="blocked"} else {d.Status="approved";if d.Approved.IsZero(){d.Approved=time.Now()}}
+		found=true
+		break
+	}
+	if !found{a.st.mu.Unlock();fail(w,404,"aparelho não encontrado");return}
+	err:=a.st.save()
+	a.st.mu.Unlock()
+	if err!=nil{fail(w,500,"Não foi possível salvar a alteração.");return}
+	go a.reconcile()
 	writeJSON(w,200,map[string]bool{"ok":true})
 }
 
