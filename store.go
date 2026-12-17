@@ -87,6 +87,7 @@ type Store struct {
 
 func OpenStore(path string, defPrice, defDays int) (*Store, error) {
 	st := &Store{path: path}
+	migrated := false
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		data, err = os.ReadFile(path + ".bak")
@@ -119,6 +120,7 @@ func OpenStore(path string, defPrice, defDays int) (*Store, error) {
 			if record.Username != "" && record.Date != "" && key == record.Username {
 				delete(st.S.DailyCourtesy, key)
 				st.S.DailyCourtesy[record.Username+"|"+record.Date] = record
+				migrated = true
 			}
 		}
 	}
@@ -129,13 +131,14 @@ func OpenStore(path string, defPrice, defDays int) (*Store, error) {
 			acc.DeviceLimit = len(acc.Devices)
 			if acc.DeviceLimit < 1 { acc.DeviceLimit = 1 }
 			if acc.DeviceLimit > 3 { acc.DeviceLimit = 3 }
+			migrated = true
 		}
 		for i := range acc.Devices {
 			d := &acc.Devices[i]
-			if d.ID == "" { d.ID = randHex(16) }
-			if d.Status == "" { d.Status = "approved" }
-			if d.Added.IsZero() { d.Added = acc.Created }
-			if d.Status == "approved" && d.Approved.IsZero() { d.Approved = d.Added }
+			if d.ID == "" { d.ID = randHex(16); migrated = true }
+			if d.Status == "" { d.Status = "approved"; migrated = true }
+			if d.Added.IsZero() { d.Added = acc.Created; migrated = true }
+			if d.Status == "approved" && d.Approved.IsZero() { d.Approved = d.Added; migrated = true }
 		}
 	}
 	if st.S.Settings.Tokens == nil {
@@ -149,6 +152,9 @@ func OpenStore(path string, defPrice, defDays int) (*Store, error) {
 	}
 	if st.S.Settings.PlanDays <= 0 {
 		st.S.Settings.PlanDays = defDays
+	}
+	if migrated {
+		if err := st.save(); err != nil { return nil, fmt.Errorf("salvar migração do estado: %w", err) }
 	}
 	return st, nil
 }
