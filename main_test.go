@@ -144,3 +144,17 @@ func TestDailyCourtesyHistoryKeepsMultipleDays(t *testing.T) {
 	grantDailyCourtesy(state,"cliente","AA:BB:CC:00:00:02",day2)
 	if len(state.DailyCourtesy)!=2{t.Fatalf("history has %d records, want 2",len(state.DailyCourtesy))}
 }
+
+
+func TestBrowserIDCannotTransferDeviceAuthorization(t *testing.T) {
+	st,err:=OpenStore(filepath.Join(t.TempDir(),"state.json"),1500,30);if err!=nil{t.Fatal(err)}
+	st.S.Accounts["cliente"]=&Account{Username:"cliente",DeviceLimit:1}
+	a:=&App{st:st,rt:NewMockRouter()}
+	if err:=a.addDevice("cliente","AA:BB:CC:00:00:01","browser-id","Celular");err!=nil{t.Fatal(err)}
+	if err:=a.addDevice("cliente","AA:BB:CC:00:00:02","browser-id","Celular");err!=nil{t.Fatal(err)}
+	devices:=st.S.Accounts["cliente"].Devices
+	if len(devices)!=2{t.Fatalf("got %d devices, want 2",len(devices))}
+	if devices[0].MAC!="AA:BB:CC:00:00:01" || devices[0].Status!="approved"{t.Fatalf("original authorization changed: %#v",devices[0])}
+	if devices[1].MAC!="AA:BB:CC:00:00:02" || devices[1].Status!="pending"{t.Fatalf("new MAC must remain pending: %#v",devices[1])}
+	if devices[0].ID==devices[1].ID{t.Fatal("browser-supplied ID must not be reused for a different MAC")}
+}
