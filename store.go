@@ -112,15 +112,23 @@ func OpenStore(path string, defPrice, defDays int) (*Store, error) {
 	}
 	if st.S.DailyCourtesy == nil {
 		st.S.DailyCourtesy = map[string]CourtesyRecord{}
+	} else {
+		// Migra o registro antigo (uma entrada por usuário) para histórico
+		// imutável por usuário/data, sem perder a última cortesia já concedida.
+		for key, record := range st.S.DailyCourtesy {
+			if record.Username != "" && record.Date != "" && key == record.Username {
+				delete(st.S.DailyCourtesy, key)
+				st.S.DailyCourtesy[record.Username+"|"+record.Date] = record
+			}
+		}
 	}
-	// Migração aditiva: preserva dispositivos existentes e mantém a capacidade
-	// já utilizada, com padrão de dois para contas antigas sem aparelhos.
+	// Migração aditiva: contas antigas mantêm capacidade suficiente para
+	// os aparelhos que já estavam cadastrados; contas sem aparelhos começam em 1.
 	for _, acc := range st.S.Accounts {
 		if acc.DeviceLimit < 1 {
-			acc.DeviceLimit = 2
-			if len(acc.Devices) > acc.DeviceLimit {
-				acc.DeviceLimit = 3
-			}
+			acc.DeviceLimit = len(acc.Devices)
+			if acc.DeviceLimit < 1 { acc.DeviceLimit = 1 }
+			if acc.DeviceLimit > 3 { acc.DeviceLimit = 3 }
 		}
 		for i := range acc.Devices {
 			d := &acc.Devices[i]
