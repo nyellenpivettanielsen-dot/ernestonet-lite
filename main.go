@@ -765,8 +765,8 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	}
 
 	limit := acc.DeviceLimit
-	if limit < 1 { limit = 1 }
-	if limit > 3 { limit = 3 }
+	if limit < 1 { limit = 1; acc.DeviceLimit = limit }
+	if limit > 3 { limit = 3; acc.DeviceLimit = limit }
 	approved := 0
 	for _, d := range acc.Devices {
 		if d.Status == "" || d.Status == "approved" { approved++ }
