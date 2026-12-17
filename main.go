@@ -604,7 +604,10 @@ func (a *App) adminOnly(h http.HandlerFunc) http.HandlerFunc {
  }
 }
 func (a *App) canManageTargetAccount(r *http.Request, username string) bool {
-	if a.isSuperAdmin(r) {
+	// Os handlers já estão protegidos por adminOnly; consultar a sessão diretamente
+	// evita depender da rede novamente e mantém os handlers testáveis isoladamente.
+	s := a.getSession(r, "ernesto_a", true)
+	if s != nil && s.user == superAdminSessionUser {
 		return true
 	}
 	key := strings.ToLower(strings.TrimSpace(username))
