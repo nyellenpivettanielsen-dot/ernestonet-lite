@@ -179,3 +179,19 @@ func TestAdminApprovalGrantsRequestedDeviceSlot(t *testing.T) {
 	if acc.DeviceLimit!=2{t.Fatalf("limit after approval=%d, want 2",acc.DeviceLimit)}
 	if acc.Devices[1].Status!="approved"{t.Fatalf("device status=%s, want approved",acc.Devices[1].Status)}
 }
+
+
+func TestReconcileOnlyBindsApprovedDevices(t *testing.T) {
+	st,err:=OpenStore(filepath.Join(t.TempDir(),"state.json"),1500,30);if err!=nil{t.Fatal(err)}
+	st.S.Accounts["cliente"]=&Account{Username:"cliente",DeviceLimit:3,Expiry:time.Now().Add(24*time.Hour),Devices:[]Device{
+		{MAC:"AA:BB:CC:00:00:01",Status:"approved"},
+		{MAC:"AA:BB:CC:00:00:02",Status:"pending"},
+		{MAC:"AA:BB:CC:00:00:03",Status:"blocked"},
+	}}
+	router:=NewMockRouter()
+	a:=&App{st:st,rt:router}
+	a.reconcile()
+	bindings,err:=router.ListBindings();if err!=nil{t.Fatal(err)}
+	if len(bindings)!=1{t.Fatalf("got %d bindings, want only approved device",len(bindings))}
+	if bindings[0].MAC!="AA:BB:CC:00:00:01"{t.Fatalf("unexpected binding: %#v",bindings[0])}
+}
