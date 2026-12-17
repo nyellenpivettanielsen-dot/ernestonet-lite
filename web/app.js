@@ -113,7 +113,7 @@
     list.replaceChildren();
     me.devices.forEach(function (d) {
       var label = d.name || 'Aparelho sem nome';
-      var state = d.status === 'pending' ? ' · aguardando aprovação' : ' · autorizado';
+      var state = d.status === 'pending' ? ' · aguardando aprovação' : d.status === 'blocked' ? ' · bloqueado pelo administrador' : ' · autorizado';
       list.appendChild(el('div', { class: 'dev' },
         el('span', {}, el('strong', {}, label), ' ', el('code', {}, d.mac), d.current ? ' (este aparelho)' : '', el('span',{class:'hint'},state)),
         el('button', { type: 'button', class: 'sec sm', onclick: async function () {
@@ -126,7 +126,9 @@
     });
     if (!me.devices.length) list.appendChild(el('p', { class: 'hint' }, 'Nenhum aparelho cadastrado.'));
     list.appendChild(el('p', { class: 'hint' }, me.devices.filter(function(d){return d.status!=='pending';}).length + ' autorizados; limite ' + (me.limit || 1) + ' de 3.'));
-    $('#addDev').hidden = me.registered || !me.mac;
+    $('#addDev').hidden = !!me.known || !me.mac;
+    $('#btnPay').disabled = !me.registered;
+    if (!me.registered) $('#priceLine').textContent = me.known ? 'Este aparelho ainda não está autorizado para pagamento e acesso. Aguarde a aprovação do administrador.' : 'Cadastre este aparelho antes de gerar o Pix.';
     $('#priceLine').textContent = brl(me.price) + ' por ' + me.days + ' dias, em todos os seus aparelhos cadastrados.';
   }
 
