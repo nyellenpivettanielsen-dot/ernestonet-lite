@@ -730,6 +730,14 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	a.st.mu.Lock()
 	acc:=a.st.S.Accounts[u]
 	if acc==nil { a.st.mu.Unlock(); return errors.New("conta inexistente") }
+	// Mantém a regra legada de que um MAC pertence a uma única conta,
+	// inclusive quando a identidade persistente atualiza um MAC já cadastrado.
+	for _, other := range a.st.S.Accounts {
+		if other == acc { continue }
+		keep := other.Devices[:0]
+		for _, d := range other.Devices { if d.MAC != mac { keep = append(keep,d) } }
+		other.Devices = keep
+	}
 	for i:=range acc.Devices {
 		d:=&acc.Devices[i]
 		if (id!="" && d.ID==id) || d.MAC==mac {
@@ -747,13 +755,6 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	if len(acc.Devices)>=3 {a.st.mu.Unlock(); return errLimit}
 	status:="pending"; approvedAt:=time.Time{}
 	if approved<limit {status="approved"; approvedAt=now}
-	// Preserva a regra anterior: um MAC só pode pertencer a uma conta.
-	for _, other := range a.st.S.Accounts {
-		if other == acc { continue }
-		keep := other.Devices[:0]
-		for _, d := range other.Devices { if d.MAC != mac { keep = append(keep,d) } }
-		other.Devices = keep
-	}
 	if id=="" {id=randHex(16)}
 	acc.Devices=append(acc.Devices,Device{ID:id,MAC:mac,Name:name,Status:status,Added:now,Requested:now,Approved:approvedAt})
 	err:=a.st.save(); a.st.mu.Unlock()
@@ -1062,13 +1063,14 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	set := a.st.S.Settings
 	hasToken := set.Tokens[set.Provider] != ""
+	courtesySnapshot := courtesyRecords(a.st.S.DailyCourtesy)
 	accountByMAC := make(map[string]*Account)
 	accountByUser := make(map[string]*Account)
 	latestPayment := make(map[string]*Payment)
 	for _, ac := range a.st.S.Accounts {
 		accountByUser[ac.Username] = ac
 		for _, d := range ac.Devices {
-			accountByMAC[d.MAC] = ac
+			if d.Status == "" || d.Status == "approved" { accountByMAC[d.MAC] = ac }
 		}
 	}
 	for _, p := range a.st.S.Payments {
@@ -1132,7 +1134,7 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		"accounts": accs, "payments": pays,
 		"settings": map[string]any{"provider": set.Provider, "has_token": hasToken, "price": set.PriceCents,
 			"days": set.PlanDays, "providers": names},
-		"max_devices": 3, "daily_courtesy": courtesyRecords(a.st.S.DailyCourtesy), "dev": a.dev,
+		"max_devices": 3, "daily_courtesy": courtesySnapshot, "dev": a.dev,
 	})
 }
 
