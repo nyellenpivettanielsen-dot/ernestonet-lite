@@ -87,8 +87,8 @@
     var ctb = $('#connected');
     ctb.replaceChildren();
     connected.forEach(function (d) {
-      var paymentClass = d.payment_status === 'Em dia' ? 'on'
-        : d.payment_status === 'Bloqueado' ? 'off' : '';
+      var paymentClass = d.payment_status.indexOf('Pago · em dia') === 0 ? 'on'
+        : d.payment_status === 'Bloqueado' || d.payment_status === 'Vencido' ? 'off' : '';
       ctb.appendChild(el('tr', {},
         el('td', {}, el('strong', {}, d.name), el('br'), el('span', { class: 'hint' }, d.username)),
         el('td', {}, d.device_name),
