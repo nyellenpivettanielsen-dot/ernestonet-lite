@@ -18,8 +18,18 @@
     return e;
   }
 
+  function deviceIdentity() {
+    var id = localStorage.getItem('ernestonet_device_id');
+    if (!id) {
+      id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() :
+        'dev-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+      localStorage.setItem('ernestonet_device_id', id);
+    }
+    return id;
+  }
+
   async function api(path, body) {
-    var opt = { headers: { 'X-Requested-With': 'fetch' } };
+    var opt = { headers: { 'X-Requested-With': 'fetch', 'X-Device-ID': deviceIdentity() } };
     if (body !== undefined) {
       opt.method = 'POST';
       opt.headers['Content-Type'] = 'application/json';
@@ -76,22 +86,51 @@
     st.replaceChildren();
     var exp = fmt(me.expiry);
     st.appendChild(el('h2', {}, 'Olá, ' + me.name.split(' ')[0]));
+    st.appendChild(el('p', {class:'hint'}, me.plan_name || ('Plano de ' + me.days + ' dias')));
     if (me.active && exp) {
       st.appendChild(el('p', {}, el('span', { class: 'pill on' }, 'Acesso ativo'), ' até ' + exp));
+      var expiryMs = new Date(me.expiry).getTime();
+      var countdown = el('p', { class: 'hint' }, '');
+      st.appendChild(countdown);
+      var progress = el('div',{class:'progress'},el('div',{class:'progress-fill'}));
+      var progressFill = progress.firstChild;
+      st.appendChild(progress);
+      function tickExpiry() {
+        var left = Math.max(0, expiryMs - Date.now());
+        var totalMs = Math.max(1, Number(me.days || 30) * 86400000);
+        progressFill.style.width = Math.max(0, Math.min(100, left / totalMs * 100)) + '%';
+        var days = Math.floor(left / 86400000), hours = Math.floor((left % 86400000) / 3600000);
+        var mins = Math.floor((left % 3600000) / 60000), secs = Math.floor((left % 60000) / 1000);
+        countdown.textContent = left > 0 ? ('Tempo restante: ' + days + 'd ' + hours + 'h ' + mins + 'm ' + secs + 's') : 'Plano vencido. O acesso será bloqueado pelo servidor.';
+      }
+      clearInterval(window.ernestoExpiryTimer); tickExpiry();
+      window.ernestoExpiryTimer = setInterval(tickExpiry, 1000);
     } else {
+      clearInterval(window.ernestoExpiryTimer);
       st.appendChild(el('p', {}, el('span', { class: 'pill off' }, 'Sem acesso'), ' — pague para liberar a internet.'));
     }
     var list = $('#devs');
     list.replaceChildren();
     me.devices.forEach(function (d) {
+      var label = d.name || 'Aparelho sem nome';
+      var state = d.status === 'pending' ? ' · aguardando aprovação' : d.status === 'blocked' ? ' · bloqueado pelo administrador' : ' · autorizado';
       list.appendChild(el('div', { class: 'dev' },
-        el('span', {}, el('code', {}, d.mac), d.current ? ' (este aparelho)' : ''),
+        el('span', {}, el('strong', {}, label), ' ', el('code', {}, d.mac), d.current ? ' (este aparelho)' : '', el('span',{class:'hint'},state)),
+        el('button', { type: 'button', class: 'sec sm', onclick: async function () {
+          var name = prompt('Nome deste aparelho:', d.name || 'Meu aparelho');
+          if (name === null) return;
+          try { await api('/api/device/add', { id: d.id || deviceIdentity(), name: name }); say('Nome do aparelho atualizado.', true); load(); }
+          catch (e) { say(e.message); }
+        } }, 'Renomear'),
         el('button', { type: 'button', class: 'sec sm', onclick: function () { removeDev(d.mac); } }, 'Remover')));
     });
     if (!me.devices.length) list.appendChild(el('p', { class: 'hint' }, 'Nenhum aparelho cadastrado.'));
-    list.appendChild(el('p', { class: 'hint' }, me.devices.length + ' de ' + me.max + ' aparelhos.'));
-    $('#addDev').hidden = me.registered || !me.mac;
-    $('#priceLine').textContent = brl(me.price) + ' por ' + me.days + ' dias, em todos os seus aparelhos cadastrados.';
+    list.appendChild(el('p', { class: 'hint' }, me.devices.filter(function(d){return !d.status || d.status === 'approved';}).length + ' autorizados; limite ' + (me.limit || 1) + ' de 3.'));
+    $('#addDev').hidden = !!me.known || !me.mac;
+    $('#btnPay').disabled = !me.registered;
+    $('#priceLine').textContent = !me.registered
+      ? (me.known ? 'Este aparelho ainda não está autorizado para pagamento e acesso. Aguarde a aprovação do administrador.' : 'Cadastre este aparelho antes de gerar o Pix.')
+      : brl(me.price) + ' por ' + me.days + ' dias, em todos os seus aparelhos cadastrados.';
   }
 
   async function removeDev(mac) {
@@ -113,10 +152,25 @@
       ta.value = p.qr_code;
       box.appendChild(ta);
       box.appendChild(el('p', {}, el('button', {
-        type: 'button', class: 'sec', onclick: function () {
-          ta.select();
-          if (navigator.clipboard) navigator.clipboard.writeText(ta.value);
-          say('Código copiado.', true);
+        type: 'button', class: 'sec', onclick: async function () {
+          var copied = false;
+          try {
+            if (navigator.clipboard && window.isSecureContext) {
+              await navigator.clipboard.writeText(ta.value);
+              copied = true;
+            }
+          } catch (e) { /* tenta alternativa compatível */ }
+          if (!copied) {
+            ta.focus();
+            ta.select();
+            ta.setSelectionRange(0, ta.value.length);
+            try { copied = document.execCommand('copy'); } catch (e) { copied = false; }
+          }
+          if (copied) {
+            say('Código Pix copiado. Cole no aplicativo do seu banco.', true);
+          } else {
+            say('Não foi possível copiar automaticamente. O código está selecionado: toque e segure e escolha Copiar.', false);
+          }
         }
       }, 'Copiar código')));
       if (p.window_min) box.appendChild(el('p', { class: 'hint' }, 'Liberamos ' + p.window_min + ' minutos de internet para você abrir o app do seu banco.'));
@@ -177,7 +231,13 @@
   });
 
   $('#btnAdd').addEventListener('click', async function () {
-    try { await api('/api/device/add', {}); say('Aparelho cadastrado.', true); load(); } catch (e) { say(e.message); }
+    var name = prompt('Como deseja identificar este aparelho?', 'Meu aparelho');
+    if (name === null) return;
+    try {
+      var r = await api('/api/device/add', { id: deviceIdentity(), name: name });
+      say(r.status === 'pending' ? 'Solicitação enviada. Aguarde a aprovação do administrador.' : 'Aparelho autorizado e cadastrado.', true);
+      load();
+    } catch (e) { say(e.message); }
   });
   $('#btnPay').addEventListener('click', pay);
   $('#btnOut').addEventListener('click', async function () {

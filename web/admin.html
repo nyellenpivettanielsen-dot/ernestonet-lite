@@ -20,6 +20,12 @@
   </form>
 
   <section id="panel" hidden>
+    <div class="dashboard-summary" aria-label="Resumo do sistema">
+      <article class="summary-card"><span class="summary-label">Clientes cadastrados</span><strong id="kpiClients">—</strong></article>
+      <article class="summary-card"><span class="summary-label">Acessos ativos</span><strong id="kpiActive">—</strong></article>
+      <article class="summary-card"><span class="summary-label">Aparelhos conectados</span><strong id="kpiConnected">—</strong></article>
+      <article class="summary-card"><span class="summary-label">Pix pendentes</span><strong id="kpiPending">—</strong></article>
+    </div>
     <div class="card">
       <h2>Pagamento</h2>
       <div class="row">
@@ -43,13 +49,14 @@
     </div>
 
     <div class="card">
-      <h2>Dispositivos conectados <span id="connectedCount" class="hint"></span></h2>
-      <p class="hint">Mostra as sessões ativas do Hotspot neste momento. O nome do aparelho depende da informação enviada pelo próprio dispositivo.</p>
+      <h2>Dispositivos (conectados e desconectados) <span id="connectedCount" class="hint"></span></h2>
+      <p class="hint">Mostra os aparelhos cadastrados e sua situação atual na rede. O tempo conectado depende da informação fornecida pelo Hotspot.</p>
       <div id="connectedMsg" class="hint"></div>
       <div class="tw"><table>
-        <thead><tr><th>Cliente / usuário</th><th>Dispositivo</th><th>MAC</th><th>IP</th><th>Conectado há</th><th>Pagamento</th><th>Validade</th></tr></thead>
+        <thead><tr><th>Cliente / usuário</th><th>Dispositivo</th><th>MAC</th><th>IP</th><th>Status</th><th>Conectado há</th><th>Pagamento</th><th>Validade</th></tr></thead>
         <tbody id="connected"></tbody>
       </table></div>
+      <div id="connectedPager" class="row"></div>
     </div>
 
     <div class="card">
@@ -58,14 +65,30 @@
         <thead><tr><th>Usuário</th><th>Nome / contato</th><th>Acesso</th><th>Aparelhos</th><th>Ações</th></tr></thead>
         <tbody id="accs"></tbody>
       </table></div>
+      <div id="accountsPager" class="row"></div>
     </div>
 
     <div class="card">
-      <h2>Últimos pagamentos</h2>
+      <h2>Solicitações de aparelhos</h2>
+      <div class="tw"><table>
+        <thead><tr><th>Cliente</th><th>Nome do aparelho</th><th>MAC observado</th><th>Solicitado em</th><th>Ações</th></tr></thead>
+        <tbody id="requests"></tbody>
+      </table></div>
+    </div>
+    <div class="card">
+      <h2>Histórico de cortesia diária</h2>
+      <div class="tw"><table>
+        <thead><tr><th>Cliente</th><th>Data (Brasília)</th><th>MAC</th><th>Liberada em</th><th>Até</th></tr></thead>
+        <tbody id="courtesy"></tbody>
+      </table></div>
+    </div>
+    <div class="card">
+      <h2>Últimos pagamentos <span class="hint">(Pix pendentes expiram da lista após 60 minutos)</span></h2>
       <div class="tw"><table>
         <thead><tr><th>Data</th><th>Usuário</th><th>Valor</th><th>Provedor</th><th>Situação</th></tr></thead>
         <tbody id="pays"></tbody>
       </table></div>
+      <div id="paymentsPager" class="row"></div>
       <p class="hint">“review” = o gateway aprovou, mas valor ou referência não bateram: confira no painel do gateway antes de liberar manualmente.</p>
     </div>
   </section>

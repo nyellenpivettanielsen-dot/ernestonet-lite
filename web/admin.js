@@ -53,6 +53,42 @@
 
   var PROV_NAMES = { mercadopago: 'Mercado Pago (Pix)', mock: 'Teste (sem dinheiro real)' };
 
+  var pageState = { connected: 1, accounts: 1, payments: 1 };
+  var PAGE_SIZE = 25;
+
+  function renderPaged(key, tbody, pager, items, renderRow, colspan, emptyText) {
+    var totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+    pageState[key] = Math.min(Math.max(1, pageState[key] || 1), totalPages);
+    var start = (pageState[key] - 1) * PAGE_SIZE;
+    tbody.replaceChildren();
+    var visible = items.slice(start, start + PAGE_SIZE);
+    if (!visible.length) {
+      tbody.appendChild(el('tr', {}, el('td', { colspan: String(colspan), class: 'hint' }, emptyText)));
+    } else {
+      visible.forEach(function (item, index) { tbody.appendChild(renderRow(item, start + index)); });
+    }
+    pager.replaceChildren();
+    if (items.length <= PAGE_SIZE) return;
+    var info = el('span', { class: 'hint' }, 'Página ' + pageState[key] + ' de ' + totalPages + ' · ' + items.length + ' registros');
+    pager.appendChild(info);
+    var prev = el('button', { type: 'button', class: 'sec sm', disabled: pageState[key] === 1, onclick: function () {
+      pageState[key]--; renderPaged(key, tbody, pager, items, renderRow, colspan, emptyText);
+    } }, 'Anterior');
+    pager.appendChild(prev);
+    for (var p = 1; p <= totalPages; p++) {
+      (function (number) {
+        pager.appendChild(el('button', { type: 'button', class: 'sm ' + (number === pageState[key] ? '' : 'sec'), onclick: function () {
+          pageState[key] = number; renderPaged(key, tbody, pager, items, renderRow, colspan, emptyText);
+        } }, String(number)));
+      })(p);
+    }
+    pager.appendChild(el('button', { type: 'button', class: 'sec sm', disabled: pageState[key] === totalPages, onclick: function () {
+      pageState[key]++; renderPaged(key, tbody, pager, items, renderRow, colspan, emptyText);
+    } }, 'Próxima'));
+  }
+
+
+
   async function run(fn, okMsg) {
     try { await fn(); say(okMsg || '', !!okMsg); load(); } catch (e) { say(e.message); }
   }
@@ -68,6 +104,14 @@
     }
     $('#formLogin').hidden = true;
     $('#panel').hidden = false;
+    // Indicadores visuais calculados com os dados do endpoint já existente.
+    var activeCount = (o.accounts || []).filter(function (a) { return a.active && !a.blocked; }).length;
+    var connectedCount = (o.connected_devices || []).filter(function (d) { return d.connected === true; }).length;
+    var pendingCount = (o.payments || []).filter(function (p) { return p.status === 'pending'; }).length;
+    $('#kpiClients').textContent = (o.accounts || []).length;
+    $('#kpiActive').textContent = activeCount;
+    $('#kpiConnected').textContent = connectedCount;
+    $('#kpiPending').textContent = pendingCount;
 
     var sel = $('#sprov');
     if (document.activeElement !== sel) {
@@ -85,30 +129,35 @@
     $('#connectedCount').textContent = '(' + connected.length + ')';
     $('#connectedMsg').textContent = o.connected_error || '';
     var ctb = $('#connected');
-    ctb.replaceChildren();
-    connected.forEach(function (d) {
-      var paymentClass = d.payment_status.indexOf('Pago · em dia') === 0 ? 'on'
-        : d.payment_status === 'Bloqueado' || d.payment_status === 'Vencido' ? 'off' : '';
-      ctb.appendChild(el('tr', {},
+    renderPaged('connected', ctb, $('#connectedPager'), connected, function (d) {
+      var paymentClass = d.payment_status.indexOf('Pix pago') >= 0 || d.payment_status.indexOf('Pago · em dia') === 0 ? 'on'
+        : d.payment_status.indexOf('Bloqueado') >= 0 || d.payment_status === 'Vencido' ? 'off' : '';
+      var online = d.connected === true;
+      return el('tr', {},
         el('td', {}, el('strong', {}, d.name), el('br'), el('span', { class: 'hint' }, d.username)),
         el('td', {}, d.device_name),
         el('td', {}, el('code', {}, d.mac)),
         el('td', {}, d.ip || '—'),
-        el('td', {}, d.uptime || '—'),
+        el('td', {}, el('span', { class: 'pill ' + (online ? 'on' : 'off') }, online ? 'Conectado' : 'Desconectado')),
+        el('td', {}, d.uptime || (online ? 'Tempo não informado pelo Hotspot' : '—')),
         el('td', {}, el('span', { class: 'pill ' + paymentClass }, d.payment_status)),
-        el('td', {}, fmt(d.expiry))));
-    });
-    if (!connected.length && !o.connected_error) {
-      ctb.appendChild(el('tr', {}, el('td', { colspan: '7', class: 'hint' }, 'Nenhum dispositivo conectado neste momento.')));
-    }
+        el('td', {}, fmt(d.expiry)));
+    }, 8, 'Nenhum aparelho cadastrado.');
 
+
+    var connectedMACs = {};
+    connected.forEach(function(d){ connectedMACs[String(d.mac||'').toUpperCase()] = true; });
     $('#count').textContent = '(' + o.accounts.length + ')';
     var tb = $('#accs');
-    tb.replaceChildren();
-    o.accounts.forEach(function (a) {
+    renderPaged('accounts', tb, $('#accountsPager'), o.accounts, function (a) {
       var devs = el('div', {});
       a.devices.forEach(function (d) {
-        devs.appendChild(el('div', {}, el('code', {}, d.mac), ' ',
+        devs.appendChild(el('div', {}, el('strong', {}, d.name || 'Aparelho sem nome'), ' ',
+          el('code', {}, d.mac), ' ', el('span',{class:'hint'},d.status==='pending'?'(aguardando aprovação)':d.status==='blocked'?'(bloqueado)':(connectedMACs[String(d.mac||'').toUpperCase()]?'(conectado)':'(desconectado)')), ' ',
+          d.status !== 'pending' ? el('button', { type: 'button', class: 'sec sm', onclick: function () {
+            var block = d.status !== 'blocked';
+            run(function () { return api('/admin/api/device/block', { username: a.username, mac: d.mac, blocked: block }); }, block ? 'Aparelho bloqueado.' : 'Aparelho desbloqueado.');
+          } }, d.status === 'blocked' ? 'Desbloquear' : 'Bloquear') : null,
           el('button', { type: 'button', class: 'sec sm', title: 'Remover aparelho', onclick: function () {
             if (confirm('Remover ' + d.mac + ' de ' + a.username + '?')) run(function () { return api('/admin/api/device/remove', { username: a.username, mac: d.mac }); });
           } }, '✕')));
@@ -129,26 +178,49 @@
           if (confirm('Cortar o acesso de ' + a.username + ' agora?')) run(function () { return api('/admin/api/grant', { username: a.username, days: 0 }); });
         } }, 'Cortar'),
         el('button', { type: 'button', class: 'sec sm', onclick: function () {
+          var lim = prompt('Limite de aparelhos autorizados (1 a 3):', String(a.device_limit || 1));
+          if (lim === null) return;
+          run(function () { return api('/admin/api/device/limit', { username: a.username, limit: parseInt(lim,10) }); });
+        } }, 'Limite'),
+        el('button', { type: 'button', class: 'sec sm', onclick: function () {
           var p = prompt('Nova senha para ' + a.username + ' (mínimo 8 caracteres):');
           if (!p) return;
           run(function () { return api('/admin/api/password', { username: a.username, password: p }); });
         } }, 'Senha'));
-      tb.appendChild(el('tr', {},
+      return el('tr', {},
         el('td', {}, el('strong', {}, a.username)),
         el('td', {}, a.name, el('br'), el('span', { class: 'hint' }, a.phone + ' · ' + a.email)),
-        el('td', {}, status, el('br'), el('span', { class: 'hint' }, 'até ' + fmt(a.expiry))),
+        el('td', {}, status, el('br'), el('span', { class: 'hint' }, 'Plano de ' + (a.plan_days || 30) + ' dias'), el('br'), el('span', { class: 'hint' }, 'até ' + fmt(a.expiry))),
         el('td', {}, devs),
-        el('td', {}, actions)));
+        el('td', {}, actions));
+    }, 5, 'Nenhum cliente cadastrado.');
+
+    var rq = $('#requests');
+    rq.replaceChildren();
+    var pending = [];
+    o.accounts.forEach(function(ac){ (ac.devices||[]).forEach(function(d){if(d.status==='pending')pending.push({account:ac,device:d});});});
+    pending.forEach(function(x){
+      rq.appendChild(el('tr',{},
+        el('td',{},x.account.username),
+        el('td',{},x.device.name||'Aparelho sem nome'),
+        el('td',{},el('code',{},x.device.mac)),
+        el('td',{},fmt(x.device.requested)),
+        el('td',{},el('button',{type:'button',class:'sm',onclick:function(){run(function(){return api('/admin/api/device/decision',{username:x.account.username,mac:x.device.mac,approve:true});},'Aparelho aprovado.');}},'Aprovar e liberar vaga'),' ',
+          el('button',{type:'button',class:'sec sm',onclick:function(){run(function(){return api('/admin/api/device/decision',{username:x.account.username,mac:x.device.mac,approve:false});},'Solicitação recusada.');}},'Recusar'))));
     });
+    if(!pending.length)rq.appendChild(el('tr',{},el('td',{colspan:'5',class:'hint'},'Nenhuma solicitação pendente.')));
+    var cb=$('#courtesy');cb.replaceChildren();
+    (o.daily_courtesy||[]).forEach(function(x){
+      cb.appendChild(el('tr',{},el('td',{},x.username),el('td',{},x.date),el('td',{},el('code',{},x.mac)),el('td',{},fmt(x.granted)),el('td',{},fmt(x.until))));
+    });
+    if(!(o.daily_courtesy||[]).length)cb.appendChild(el('tr',{},el('td',{colspan:'5',class:'hint'},'Nenhuma cortesia registrada.')));
 
     var pb = $('#pays');
-    pb.replaceChildren();
-    o.payments.forEach(function (p) {
-      pb.appendChild(el('tr', {},
+    renderPaged('payments', pb, $('#paymentsPager'), o.payments, function (p) {
+      return el('tr', {},
         el('td', {}, fmt(p.created)), el('td', {}, p.username), el('td', {}, brl(p.cents)),
-        el('td', {}, PROV_NAMES[p.provider] || p.provider), el('td', {}, p.status)));
-    });
-    if (!o.payments.length) pb.appendChild(el('tr', {}, el('td', { colspan: '5', class: 'hint' }, 'Nenhum pagamento ainda.')));
+        el('td', {}, PROV_NAMES[p.provider] || p.provider), el('td', {}, p.status));
+    }, 5, 'Nenhum pagamento registrado.');
   }
 
   function priceCents() {

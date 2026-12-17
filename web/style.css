@@ -31,3 +31,28 @@ th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--bd);vertical
 th{color:var(--mut);font-weight:600;white-space:nowrap}
 code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.82rem}
 [hidden]{display:none!important}
+
+.progress{height:9px;background:var(--bd);border-radius:99px;overflow:hidden;margin:10px 0}.progress-fill{height:100%;background:var(--ac);border-radius:99px;transition:width .3s ease}
+
+/* Painel administrativo: acabamento visual sem alterar fluxos ou regras. */
+main.wide{max-width:1280px;padding:24px clamp(14px,3vw,32px)}
+main.wide>h1{font-size:clamp(1.35rem,2.2vw,1.8rem);font-weight:750;letter-spacing:-.035em;margin:8px 0 22px}
+#panel>.card{padding:clamp(14px,2vw,22px);border-radius:14px;box-shadow:0 2px 10px rgba(16,24,40,.045);margin-bottom:18px}
+#panel .card h2{display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-size:1.02rem;font-weight:700;margin-bottom:14px}
+.dashboard-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0 0 18px}
+.summary-card{min-width:0;background:var(--card);border:1px solid var(--bd);border-radius:13px;padding:16px 18px;box-shadow:0 2px 10px rgba(16,24,40,.04)}
+.summary-label{display:block;color:var(--mut);font-size:.82rem;font-weight:600;margin-bottom:8px}
+.summary-card strong{display:block;font-size:1.8rem;line-height:1.1;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+#panel table{font-size:.86rem}
+#panel th{font-size:.76rem;text-transform:uppercase;letter-spacing:.035em;background:var(--bg)}
+#panel th,#panel td{padding:10px 11px}
+#panel tbody tr:hover{background:var(--bg)}
+#panel .tw{border:1px solid var(--bd);border-radius:10px}
+#panel .tw table{margin:0}
+#panel button{transition:filter .15s ease,transform .15s ease}
+#panel button:hover:not(:disabled){filter:brightness(.96)}
+#panel button:active:not(:disabled){transform:translateY(1px)}
+#panel .pill{white-space:nowrap}
+#panel .row{row-gap:9px}
+@media(max-width:850px){.dashboard-summary{grid-template-columns:repeat(2,minmax(0,1fr))}main.wide{padding:16px}}
+@media(max-width:520px){.dashboard-summary{gap:8px}.summary-card{padding:13px}.summary-card strong{font-size:1.5rem}#panel>.card{padding:13px}#panel .row>button{flex:1 1 auto}}

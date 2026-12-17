@@ -4,7 +4,11 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"net/http/httptest"
+	"strings"
+	"strconv"
 	"testing"
+	"time"
 )
 
 func TestPBKDF2Vector(t *testing.T) {
@@ -85,4 +89,218 @@ func TestTLSConfigAcceptsMountedFiles(t *testing.T) {
  cfg, err := loadConfig()
  if err != nil { t.Fatalf("arquivos montados deveriam ser aceitos: %v", err) }
  if cfg.TLSAddr != ":8443" || cfg.TLSCertFile != cert || cfg.TLSKeyFile != key { t.Fatalf("configuração TLS inesperada: %+v", cfg) }
+}
+
+
+func TestDeviceApprovalRespectsConfiguredLimitAndAllowsThirdByRequest(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	st.S.Accounts["cliente"] = &Account{Username:"cliente", DeviceLimit:2}
+	a := &App{st:st, rt:NewMockRouter()}
+	macs := []string{"AA:BB:CC:00:00:01","AA:BB:CC:00:00:02","AA:BB:CC:00:00:03"}
+	for i, mac := range macs {
+		if err := a.addDevice("cliente",mac,"device-"+string(rune('1'+i)),"Aparelho"); err != nil { t.Fatalf("add device %d: %v",i+1,err) }
+	}
+	acc:=st.S.Accounts["cliente"]
+	if len(acc.Devices)!=3 {t.Fatalf("got %d devices, want 3",len(acc.Devices))}
+	if acc.Devices[0].Status!="approved" || acc.Devices[1].Status!="approved" {t.Fatalf("first two devices should be approved: %#v",acc.Devices)}
+	if acc.Devices[2].Status!="pending" {t.Fatalf("third requested device must wait for approval: %#v",acc.Devices[2])}
+	if err:=a.addDevice("cliente","AA:BB:CC:00:00:04","device-4","Quarto"); err!=errLimit {t.Fatalf("fourth device error=%v, want errLimit",err)}
+}
+
+func TestUnconfiguredAccountStartsWithOneAuthorizedDevice(t *testing.T) {
+ st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+ if err != nil { t.Fatal(err) }
+ st.S.Accounts["cliente"] = &Account{Username:"cliente"}
+ a := &App{st:st, rt:NewMockRouter()}
+ if err := a.addDevice("cliente", "AA:BB:CC:00:00:01", "browser-1", "Celular"); err != nil { t.Fatal(err) }
+ if err := a.addDevice("cliente", "AA:BB:CC:00:00:02", "browser-2", "Notebook"); err != nil { t.Fatal(err) }
+ devices := st.S.Accounts["cliente"].Devices
+ if devices[0].Status != "approved" || devices[1].Status != "pending" {
+  t.Fatalf("first device must be approved and second pending: %#v", devices)
+ }
+ if st.S.Accounts["cliente"].DeviceLimit != 1 { t.Fatalf("device limit=%d, want 1", st.S.Accounts["cliente"].DeviceLimit) }
+}
+
+func TestLegacyDevicesArePreservedDuringMigration(t *testing.T) {
+	path:=filepath.Join(t.TempDir(),"state.json")
+	legacy:=`{"accounts":{"cliente":{"username":"cliente","devices":[{"mac":"AA:BB:CC:00:00:01"},{"mac":"AA:BB:CC:00:00:02"}]}}}`
+	if err:=os.WriteFile(path,[]byte(legacy),0600);err!=nil{t.Fatal(err)}
+	st,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
+	acc:=st.S.Accounts["cliente"]
+	if acc.DeviceLimit!=2 {t.Fatalf("legacy limit=%d, want 2",acc.DeviceLimit)}
+	if len(acc.Devices)!=2 || acc.Devices[0].Status!="approved" || acc.Devices[1].Status!="approved" {t.Fatalf("legacy devices not preserved: %#v",acc.Devices)}
+	firstID:=acc.Devices[0].ID
+	reloaded,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
+	if reloaded.S.Accounts["cliente"].Devices[0].ID!=firstID{t.Fatal("migrated device ID was not persisted across restart")}
+}
+
+
+func TestDailyCourtesyOncePerBrasiliaDay(t *testing.T) {
+	state:=&State{}
+	first:=time.Date(2026,12,17,12,0,0,0,time.FixedZone("BRT",-3*60*60))
+	if got:=grantDailyCourtesy(state,"cliente","AA:BB:CC:00:00:01",first);got!=10{t.Fatalf("first courtesy=%d, want 10",got)}
+	if got:=grantDailyCourtesy(state,"cliente","AA:BB:CC:00:00:02",first.Add(5*time.Minute));got!=0{t.Fatalf("second same-day courtesy=%d, want 0",got)}
+	if !state.Windows["AA:BB:CC:00:00:02"].IsZero(){t.Fatal("second MAC must not receive a renewed courtesy window")}
+	nextDay:=first.Add(24*time.Hour)
+	if got:=grantDailyCourtesy(state,"cliente","AA:BB:CC:00:00:02",nextDay);got!=10{t.Fatalf("next-day courtesy=%d, want 10",got)}
+	if state.DailyCourtesy["cliente|2026-12-18"].Date!="2026-12-18"{t.Fatalf("next-day record missing: %#v",state.DailyCourtesy)}
+}
+
+
+func TestLegacyAccountWithoutDevicesDefaultsToOne(t *testing.T) {
+	path:=filepath.Join(t.TempDir(),"state.json")
+	legacy:=`{"accounts":{"cliente":{"username":"cliente","devices":[]}}}`
+	if err:=os.WriteFile(path,[]byte(legacy),0600);err!=nil{t.Fatal(err)}
+	st,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
+	if got:=st.S.Accounts["cliente"].DeviceLimit;got!=1{t.Fatalf("legacy empty account limit=%d, want 1",got)}
+}
+
+func TestDailyCourtesyHistoryKeepsMultipleDays(t *testing.T) {
+	state:=&State{}
+	day1:=time.Date(2026,12,17,12,0,0,0,time.FixedZone("BRT",-3*60*60))
+	day2:=day1.Add(24*time.Hour)
+	grantDailyCourtesy(state,"cliente","AA:BB:CC:00:00:01",day1)
+	grantDailyCourtesy(state,"cliente","AA:BB:CC:00:00:02",day2)
+	if len(state.DailyCourtesy)!=2{t.Fatalf("history has %d records, want 2",len(state.DailyCourtesy))}
+}
+
+
+func TestBrowserIDCannotTransferDeviceAuthorization(t *testing.T) {
+	st,err:=OpenStore(filepath.Join(t.TempDir(),"state.json"),1500,30);if err!=nil{t.Fatal(err)}
+	st.S.Accounts["cliente"]=&Account{Username:"cliente",DeviceLimit:1}
+	a:=&App{st:st,rt:NewMockRouter()}
+	if err:=a.addDevice("cliente","AA:BB:CC:00:00:01","browser-id","Celular");err!=nil{t.Fatal(err)}
+	if err:=a.addDevice("cliente","AA:BB:CC:00:00:02","browser-id","Celular");err!=nil{t.Fatal(err)}
+	devices:=st.S.Accounts["cliente"].Devices
+	if len(devices)!=2{t.Fatalf("got %d devices, want 2",len(devices))}
+	if devices[0].MAC!="AA:BB:CC:00:00:01" || devices[0].Status!="approved"{t.Fatalf("original authorization changed: %#v",devices[0])}
+	if devices[1].MAC!="AA:BB:CC:00:00:02" || devices[1].Status!="pending"{t.Fatalf("new MAC must remain pending: %#v",devices[1])}
+	if devices[0].ID==devices[1].ID{t.Fatal("browser-supplied ID must not be reused for a different MAC")}
+}
+
+
+func TestAdminApprovalGrantsRequestedDeviceSlot(t *testing.T) {
+	st,err:=OpenStore(filepath.Join(t.TempDir(),"state.json"),1500,30);if err!=nil{t.Fatal(err)}
+	st.S.Accounts["cliente"]=&Account{Username:"cliente",DeviceLimit:1,Devices:[]Device{
+		{ID:"one",MAC:"AA:BB:CC:00:00:01",Status:"approved"},
+		{ID:"two",MAC:"AA:BB:CC:00:00:02",Status:"pending"},
+	}}
+	a:=&App{st:st,rt:NewMockRouter()}
+	body:=`{"username":"cliente","mac":"AA:BB:CC:00:00:02","approve":true}`
+	req:=httptest.NewRequest("POST","/admin/api/device/decision",strings.NewReader(body))
+	req.Header.Set("X-Requested-With","fetch")
+	rec:=httptest.NewRecorder()
+	a.adminDeviceDecision(rec,req)
+	if rec.Code!=200{t.Fatalf("approval status=%d body=%s",rec.Code,rec.Body.String())}
+	acc:=st.S.Accounts["cliente"]
+	if acc.DeviceLimit!=2{t.Fatalf("limit after approval=%d, want 2",acc.DeviceLimit)}
+	if acc.Devices[1].Status!="approved"{t.Fatalf("device status=%s, want approved",acc.Devices[1].Status)}
+}
+
+
+func TestReconcileOnlyBindsApprovedDevices(t *testing.T) {
+	st,err:=OpenStore(filepath.Join(t.TempDir(),"state.json"),1500,30);if err!=nil{t.Fatal(err)}
+	st.S.Accounts["cliente"]=&Account{Username:"cliente",DeviceLimit:3,Expiry:time.Now().Add(24*time.Hour),Devices:[]Device{
+		{MAC:"AA:BB:CC:00:00:01",Status:"approved"},
+		{MAC:"AA:BB:CC:00:00:02",Status:"pending"},
+		{MAC:"AA:BB:CC:00:00:03",Status:"blocked"},
+	}}
+	router:=NewMockRouter()
+	a:=&App{st:st,rt:router}
+	a.reconcile()
+	bindings,err:=router.ListBindings();if err!=nil{t.Fatal(err)}
+	if len(bindings)!=1{t.Fatalf("got %d bindings, want only approved device",len(bindings))}
+	if bindings[0].MAC!="AA:BB:CC:00:00:01"{t.Fatalf("unexpected binding: %#v",bindings[0])}
+}
+
+
+func TestLegacyCourtesyRecordMigratesWithoutLoss(t *testing.T) {
+	path:=filepath.Join(t.TempDir(),"state.json")
+	legacy:=`{"accounts":{},"daily_courtesy":{"cliente":{"username":"cliente","date":"2026-12-17","mac":"AA:BB:CC:00:00:01","granted":"2026-12-17T12:00:00Z","until":"2026-12-17T12:10:00Z"}}}`
+	if err:=os.WriteFile(path,[]byte(legacy),0600);err!=nil{t.Fatal(err)}
+	st,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
+	if _,ok:=st.S.DailyCourtesy["cliente|2026-12-17"];!ok{t.Fatalf("legacy courtesy record missing: %#v",st.S.DailyCourtesy)}
+	reloaded,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
+	if _,ok:=reloaded.S.DailyCourtesy["cliente|2026-12-17"];!ok{t.Fatal("courtesy migration was not persisted")}
+}
+
+
+func TestAdminCanBlockAndUnblockIndividualDevice(t *testing.T) {
+	st,err:=OpenStore(filepath.Join(t.TempDir(),"state.json"),1500,30);if err!=nil{t.Fatal(err)}
+	st.S.Accounts["cliente"]=&Account{Username:"cliente",DeviceLimit:1,Devices:[]Device{{MAC:"AA:BB:CC:00:00:01",Status:"approved"}}}
+	a:=&App{st:st,rt:NewMockRouter()}
+	call:=func(blocked bool) int {
+		body:=`{"username":"cliente","mac":"AA:BB:CC:00:00:01","blocked":`+strconv.FormatBool(blocked)+`}`
+		req:=httptest.NewRequest("POST","/admin/api/device/block",strings.NewReader(body))
+		req.Header.Set("X-Requested-With","fetch")
+		rec:=httptest.NewRecorder()
+		a.adminDeviceBlock(rec,req)
+		return rec.Code
+	}
+	if code:=call(true);code!=200{t.Fatalf("block status=%d",code)}
+	if st.S.Accounts["cliente"].Devices[0].Status!="blocked"{t.Fatal("device was not blocked")}
+	if code:=call(false);code!=200{t.Fatalf("unblock status=%d",code)}
+	if st.S.Accounts["cliente"].Devices[0].Status!="approved"{t.Fatal("device was not unblocked")}
+}
+
+
+func TestOnlyPendingPaymentsExpireFromAdminListAfterSixtyMinutes(t *testing.T) {
+	now := time.Date(2026, 12, 17, 20, 0, 0, 0, time.FixedZone("BRT", -3*60*60))
+	tests := []struct {
+		name string
+		created time.Time
+		want bool
+	}{
+		{"within window", now.Add(-59*time.Minute), true},
+		{"exactly sixty minutes", now.Add(-time.Hour), true},
+		{"older than sixty minutes", now.Add(-time.Hour-time.Second), false},
+		{"future timestamp", now.Add(time.Minute), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &Payment{Created: tt.created, Status: "pending"}
+			if got := paymentVisibleInAdmin(p, now); got != tt.want {
+				t.Fatalf("paymentVisibleInAdmin()=%v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestConnectedStatusShowsPaidDespiteNewPendingPix(t *testing.T) {
+	now := time.Date(2026, 12, 17, 20, 0, 0, 0, time.FixedZone("BRT", -3*60*60))
+	account := &Account{Expiry: now.Add(10*24*time.Hour)}
+	approved := &Payment{Status: "approved", Paid: now.Add(-time.Hour)}
+	pending := &Payment{Status: "pending", Created: now.Add(-time.Minute)}
+	if got := connectedPaymentStatus(account, approved, pending, now); got != "Acesso ativo · Pix pago" {
+		t.Fatalf("status=%q, want paid access", got)
+	}
+}
+
+func TestConnectedStatusDoesNotKeepOldPendingPix(t *testing.T) {
+	now := time.Date(2026, 12, 17, 20, 0, 0, 0, time.FixedZone("BRT", -3*60*60))
+	account := &Account{Expiry: now.Add(-time.Minute)}
+	pending := &Payment{Status: "pending", Created: now.Add(-time.Hour-time.Second)}
+	if got := connectedPaymentStatus(account, nil, pending, now); got != "Vencido" {
+		t.Fatalf("status=%q, want expired when pending Pix is older than one hour", got)
+	}
+}
+
+
+func TestApprovedAndReviewPaymentsRemainVisibleAfterSixtyMinutes(t *testing.T) {
+	now := time.Date(2026, 12, 17, 20, 0, 0, 0, time.FixedZone("BRT", -3*60*60))
+	for _, status := range []string{"approved", "failed", "review"} {
+		p := &Payment{Created: now.Add(-48*time.Hour), Status: status}
+		if !paymentVisibleInAdmin(p, now) {
+			t.Fatalf("%s payment should remain visible", status)
+		}
+	}
+}
+
+type activeSessionRouter struct {
+	*MockRouter
+	active []ActiveDevice
+}
+func (r *activeSessionRouter) ListActiveDevices() ([]ActiveDevice, error) {
+	return r.active, nil
 }

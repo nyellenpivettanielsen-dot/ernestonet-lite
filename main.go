@@ -291,7 +291,7 @@ func (a *App) reconcile() {
 	for _, ac := range a.st.S.Accounts {
 		if !ac.Blocked && ac.Expiry.After(now) {
 			for _, d := range ac.Devices {
-				want[d.MAC] = "ernestonet:" + ac.Username
+				if d.Status=="" || d.Status=="approved" { want[d.MAC] = "ernestonet:" + ac.Username }
 			}
 		}
 	}
@@ -624,6 +624,9 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/admin/api/overview", method("GET", a.adminOnly(a.adminOverview)))
 	mux.HandleFunc("/admin/api/block", method("POST", a.adminOnly(a.adminBlock)))
 	mux.HandleFunc("/admin/api/device/remove", method("POST", a.adminOnly(a.adminDeviceRemove)))
+	mux.HandleFunc("/admin/api/device/decision", method("POST", a.adminOnly(a.adminDeviceDecision)))
+	mux.HandleFunc("/admin/api/device/limit", method("POST", a.adminOnly(a.adminDeviceLimit)))
+	mux.HandleFunc("/admin/api/device/block", method("POST", a.adminOnly(a.adminDeviceBlock)))
 	mux.HandleFunc("/admin/api/grant", method("POST", a.adminOnly(a.adminGrant)))
 	mux.HandleFunc("/admin/api/password", method("POST", a.adminOnly(a.adminPassword)))
 	mux.HandleFunc("/admin/api/settings", method("POST", a.adminOnly(a.adminSettings)))
@@ -696,7 +699,7 @@ func (a *App) apiRegister(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "Esse usuário já existe")
 		return
 	}
-	a.st.S.Accounts[u] = &Account{Username: u, Name: name, Phone: phone, Email: email, Pass: hash, Created: time.Now()}
+	a.st.S.Accounts[u] = &Account{Username: u, Name: name, Phone: phone, Email: email, Pass: hash, DeviceLimit: 1, Created: time.Now()}
 	err := a.st.save()
 	a.st.mu.Unlock()
 	if err != nil {
@@ -710,51 +713,94 @@ func (a *App) apiRegister(w http.ResponseWriter, r *http.Request) {
 func (a *App) afterLogin(w http.ResponseWriter, r *http.Request, u string) {
 	a.newSession(w, r, "ernesto_s", u, false, 12*time.Hour)
 	if mac := a.macOf(r); mac != "" {
-		_ = a.addDevice(u, mac) // se o limite estourou, o painel avisa
+		_ = a.addDevice(u, mac, r.Header.Get("X-Device-ID"), r.Header.Get("X-Device-Name"))
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 var errLimit = errors.New("limite de aparelhos atingido")
 
-func (a *App) addDevice(u, mac string) error {
+func (a *App) addDevice(u, mac string, meta ...string) error {
+	mac = normMAC(mac)
+	if mac == "" {
+		return errors.New("MAC inválido")
+	}
+	id, name := "", ""
+	if len(meta) > 0 { id = strings.TrimSpace(meta[0]) }
+	if len(meta) > 1 { name = strings.TrimSpace(meta[1]) }
+	if len(id) > 80 { id = "" }
+	if len(name) > 40 { name = name[:40] }
+	now := time.Now()
+
 	a.st.mu.Lock()
 	acc := a.st.S.Accounts[u]
 	if acc == nil {
 		a.st.mu.Unlock()
 		return errors.New("conta inexistente")
 	}
-	for _, d := range acc.Devices {
-		if d.MAC == mac {
+	for i := range acc.Devices {
+		d := &acc.Devices[i]
+		if d.MAC != mac { continue }
+		changed := name != "" && d.Name != name
+		if name != "" { d.Name = name }
+		if d.Status == "" { d.Status = "approved"; changed = true }
+		ownershipChanged := false
+		for _, other := range a.st.S.Accounts {
+			if other == acc { continue }
+			keep := other.Devices[:0]
+			for _, od := range other.Devices {
+				if od.MAC != mac { keep = append(keep, od) }
+			}
+			if len(keep) != len(other.Devices) { ownershipChanged = true }
+			other.Devices = keep
+		}
+		if !changed && !ownershipChanged {
 			a.st.mu.Unlock()
 			return nil
 		}
+		err := a.st.save()
+		a.st.mu.Unlock()
+		if err == nil { go a.reconcile() }
+		return err
 	}
-	if len(acc.Devices) >= a.cfg.MaxDevices {
+
+	limit := acc.DeviceLimit
+	if limit < 1 { limit = 1; acc.DeviceLimit = limit }
+	if limit > 3 { limit = 3; acc.DeviceLimit = limit }
+	approved := 0
+	for _, d := range acc.Devices {
+		if d.Status == "" || d.Status == "approved" { approved++ }
+	}
+	if len(acc.Devices) >= 3 {
 		a.st.mu.Unlock()
 		return errLimit
 	}
-	// um aparelho pertence à última conta que entrou nele
-	for _, o := range a.st.S.Accounts {
-		if o == acc {
-			continue
+	for _, other := range a.st.S.Accounts {
+		if other == acc { continue }
+		keep := other.Devices[:0]
+		for _, od := range other.Devices {
+			if od.MAC != mac { keep = append(keep, od) }
 		}
-		keep := o.Devices[:0]
-		for _, d := range o.Devices {
-			if d.MAC != mac {
-				keep = append(keep, d)
-			}
-		}
-		o.Devices = keep
+		other.Devices = keep
 	}
-	acc.Devices = append(acc.Devices, Device{MAC: mac, Added: time.Now()})
+	status := "pending"
+	approvedAt := time.Time{}
+	if approved < limit {
+		status = "approved"
+		approvedAt = now
+	}
+	for _, d := range acc.Devices {
+		if id != "" && d.ID == id && d.MAC != mac { id = ""; break }
+	}
+	if id == "" { id = randHex(16) }
+	acc.Devices = append(acc.Devices, Device{
+		ID: id, MAC: mac, Name: name, Status: status,
+		Added: now, Requested: now, Approved: approvedAt,
+	})
 	err := a.st.save()
 	a.st.mu.Unlock()
-	if err != nil {
-		log.Printf("salvar estado: %v", err)
-	}
-	go a.reconcile()
-	return nil
+	if err == nil && status == "approved" { go a.reconcile() }
+	return err
 }
 
 func (a *App) apiLogin(w http.ResponseWriter, r *http.Request) {
@@ -811,57 +857,62 @@ func (a *App) apiMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mac := a.macOf(r)
+	if mac != "" { _ = a.addDevice(u, mac, r.Header.Get("X-Device-ID"), r.Header.Get("X-Device-Name")) }
 	now := time.Now()
 	a.st.mu.Lock()
 	acc := a.st.S.Accounts[u]
 	devs := []map[string]any{}
 	registered := false
+	known := false
 	for _, d := range acc.Devices {
 		if d.MAC == mac {
-			registered = true
+			known = true
+			if d.Status=="" || d.Status=="approved" { registered=true }
 		}
-		devs = append(devs, map[string]any{"mac": d.MAC, "added": d.Added, "current": d.MAC == mac})
+		devs=append(devs,map[string]any{"id":d.ID,"mac":d.MAC,"name":d.Name,"status":d.Status,"added":d.Added,"requested":d.Requested,"approved":d.Approved,"current":d.MAC==mac})
 	}
+	planDays := a.st.S.Settings.PlanDays
+	remaining := acc.Expiry.Sub(now)
+	remainingPercent := 0.0
+	if planDays > 0 && remaining > 0 {
+		remainingPercent = float64(remaining) / float64(time.Duration(planDays)*24*time.Hour) * 100
+		if remainingPercent > 100 { remainingPercent = 100 }
+	}
+	daysRemaining := int(remaining.Hours()/24)
+	hoursRemaining := int(remaining.Hours()) % 24
+	if daysRemaining < 0 { daysRemaining = 0 }; if hoursRemaining < 0 { hoursRemaining = 0 }
 	resp := map[string]any{
-		"username":   acc.Username,
-		"name":       acc.Name,
-		"active":     acc.Expiry.After(now),
-		"expiry":     acc.Expiry,
-		"devices":    devs,
-		"mac":        mac,
-		"registered": registered,
-		"max":        a.cfg.MaxDevices,
-		"price":      a.st.S.Settings.PriceCents,
-		"days":       a.st.S.Settings.PlanDays,
+		"username": acc.Username, "name": acc.Name, "active": acc.Expiry.After(now),
+		"expiry": acc.Expiry, "devices": devs, "mac": mac, "registered": registered,
+		"max": 3, "limit": acc.DeviceLimit, "price": a.st.S.Settings.PriceCents, "known":known,
+		"days": planDays, "plan_name": "Plano de " + strconv.Itoa(planDays) + " dias",
+		"days_remaining": daysRemaining, "hours_remaining": hoursRemaining,
+		"remaining_percent": remainingPercent,
 	}
 	a.st.mu.Unlock()
 	writeJSON(w, 200, resp)
 }
 
 func (a *App) apiDeviceAdd(w http.ResponseWriter, r *http.Request) {
-	var in struct{}
-	if !readJSON(w, r, &in) {
-		return
-	}
-	u := a.userFrom(r)
-	if u == "" {
-		fail(w, 401, "faça login")
-		return
-	}
-	mac := a.macOf(r)
-	if mac == "" {
-		fail(w, 400, "Não consegui identificar este aparelho")
-		return
-	}
-	if err := a.addDevice(u, mac); err != nil {
+	var in struct { ID string `json:"id"`; Name string `json:"name"` }
+	if !readJSON(w,r,&in){return}
+	u:=a.userFrom(r); if u=="" {fail(w,401,"faça login");return}
+	mac:=a.macOf(r); if mac=="" {fail(w,400,"Não consegui identificar este aparelho");return}
+	if err:=a.addDevice(u,mac,in.ID,in.Name); err!=nil {
 		if errors.Is(err, errLimit) {
-			fail(w, 409, "Limite de "+strconv.Itoa(a.cfg.MaxDevices)+" aparelhos. Remova um antes de cadastrar este.")
+			fail(w, 409, "Limite de 3 aparelhos atingido. Remova um antes de cadastrar outro.")
 			return
 		}
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	status := "pending"
+	a.st.mu.Lock()
+	if acc:=a.st.S.Accounts[u]; acc!=nil {
+		for _,d:=range acc.Devices { if d.MAC==mac { status=d.Status; if status=="" {status="approved"}; break } }
+	}
+	a.st.mu.Unlock()
+	writeJSON(w, 200, map[string]string{"status":status})
 }
 
 func (a *App) apiDeviceRemove(w http.ResponseWriter, r *http.Request) {
@@ -876,27 +927,26 @@ func (a *App) apiDeviceRemove(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "faça login")
 		return
 	}
-	a.removeDevice(u, normMAC(in.MAC))
+	if err:=a.removeDevice(u,normMAC(in.MAC));err!=nil{fail(w,400,err.Error());return}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-func (a *App) removeDevice(u, mac string) {
-	if mac == "" {
-		return
-	}
+func (a *App) removeDevice(u, mac string) error {
+	if mac == "" { return errors.New("MAC inválido") }
 	a.st.mu.Lock()
-	if acc := a.st.S.Accounts[u]; acc != nil {
-		keep := acc.Devices[:0]
-		for _, d := range acc.Devices {
-			if d.MAC != mac {
-				keep = append(keep, d)
-			}
-		}
-		acc.Devices = keep
-		_ = a.st.save()
-	}
+	acc:=a.st.S.Accounts[u]
+	if acc==nil { a.st.mu.Unlock(); return errors.New("conta não encontrada") }
+	original:=append([]Device(nil),acc.Devices...)
+	keep:=acc.Devices[:0]
+	for _,d:=range acc.Devices { if d.MAC!=mac { keep=append(keep,d) } }
+	if len(keep)==len(acc.Devices) { a.st.mu.Unlock(); return errors.New("aparelho não encontrado") }
+	acc.Devices=keep
+	err:=a.st.save()
+	if err!=nil { acc.Devices=original }
 	a.st.mu.Unlock()
+	if err!=nil { return errors.New("não foi possível salvar a remoção do aparelho") }
 	go a.reconcile()
+	return nil
 }
 
 func (a *App) apiPay(w http.ResponseWriter, r *http.Request) {
@@ -914,7 +964,7 @@ func (a *App) apiPay(w http.ResponseWriter, r *http.Request) {
 	acc := a.st.S.Accounts[u]
 	registered := false
 	for _, d := range acc.Devices {
-		if mac != "" && d.MAC == mac {
+		if mac != "" && d.MAC == mac && (d.Status == "" || d.Status == "approved") {
 			registered = true
 		}
 	}
@@ -958,11 +1008,8 @@ func (a *App) apiPay(w http.ResponseWriter, r *http.Request) {
 	a.st.mu.Lock()
 	a.st.S.Payments[ref] = &Payment{Ref: ref, Provider: prov.Name(), ProviderID: ch.ProviderID, Username: u, MAC: mac,
 		Cents: set.PriceCents, Days: set.PlanDays, Status: "pending", Created: now}
-	if acc := a.st.S.Accounts[u]; acc != nil && !acc.Expiry.After(now) && a.cfg.WindowMin > 0 &&
-		now.Sub(a.st.S.LastWindow[mac]) > time.Duration(a.cfg.CooldownMin)*time.Minute {
-		a.st.S.Windows[mac] = now.Add(time.Duration(a.cfg.WindowMin) * time.Minute)
-		a.st.S.LastWindow[mac] = now
-		windowMin = a.cfg.WindowMin
+	if acc := a.st.S.Accounts[u]; acc != nil && !acc.Expiry.After(now) && mac != "" {
+		windowMin = grantDailyCourtesy(&a.st.S, u, mac, now)
 	}
 	if err := a.st.save(); err != nil {
 		log.Printf("salvar estado: %v", err)
@@ -1048,8 +1095,10 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		Blocked  bool      `json:"blocked"`
 		Active   bool      `json:"active"`
 		Expiry   time.Time `json:"expiry"`
-		Devices  []Device  `json:"devices"`
-		Created  time.Time `json:"created"`
+		Devices []Device `json:"devices"`
+		DeviceLimit int `json:"device_limit"`
+		PlanDays int `json:"plan_days"`
+		Created time.Time `json:"created"`
 	}
 	accs := []accView{}
 	pays := []*Payment{}
@@ -1057,34 +1106,47 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	for _, ac := range a.st.S.Accounts {
 		devs := append([]Device{}, ac.Devices...)
 		accs = append(accs, accView{ac.Username, ac.Name, ac.Phone, ac.Email, ac.Blocked,
-			!ac.Blocked && ac.Expiry.After(now), ac.Expiry, devs, ac.Created})
+			!ac.Blocked && ac.Expiry.After(now), ac.Expiry, devs, ac.DeviceLimit, a.st.S.Settings.PlanDays, ac.Created})
 	}
+	// Somente cobranças ainda pendentes expiram visualmente após 60 minutos.
+	// Pagamentos aprovados, failed e review permanecem no histórico sem limite.
 	for _, p := range a.st.S.Payments {
+		if !paymentVisibleInAdmin(p, now) {
+			continue
+		}
 		cp := *p
 		pays = append(pays, &cp)
 	}
 	set := a.st.S.Settings
 	hasToken := set.Tokens[set.Provider] != ""
+	courtesySnapshot := courtesyRecords(a.st.S.DailyCourtesy)
 	accountByMAC := make(map[string]*Account)
+	deviceNameByMAC := make(map[string]string)
 	accountByUser := make(map[string]*Account)
-	latestPayment := make(map[string]*Payment)
+	latestApprovedPayment := make(map[string]*Payment)
+	latestPendingPayment := make(map[string]*Payment)
 	for _, ac := range a.st.S.Accounts {
 		accountByUser[ac.Username] = ac
 		for _, d := range ac.Devices {
 			accountByMAC[d.MAC] = ac
+			if d.Name != "" { deviceNameByMAC[d.MAC] = d.Name }
 		}
 	}
 	for _, p := range a.st.S.Payments {
-		if old := latestPayment[p.Username]; old == nil || p.Created.After(old.Created) {
-			latestPayment[p.Username] = p
+		switch p.Status {
+		case "approved":
+			if old := latestApprovedPayment[p.Username]; old == nil || p.Created.After(old.Created) {
+				latestApprovedPayment[p.Username] = p
+			}
+		case "pending":
+			if old := latestPendingPayment[p.Username]; old == nil || p.Created.After(old.Created) {
+				latestPendingPayment[p.Username] = p
+			}
 		}
 	}
 	a.st.mu.Unlock()
 	sort.Slice(accs, func(i, j int) bool { return accs[i].Username < accs[j].Username })
 	sort.Slice(pays, func(i, j int) bool { return pays[i].Created.After(pays[j].Created) })
-	if len(pays) > 50 {
-		pays = pays[:50]
-	}
 	names := []string{}
 	for n := range a.providers {
 		names = append(names, n)
@@ -1092,6 +1154,7 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	sort.Strings(names)
 
 	connected := []map[string]any{}
+	seenMAC := map[string]bool{}
 	activeDevices, activeErr := a.rt.ListActiveDevices()
 	if activeErr == nil {
 		for _, d := range activeDevices {
@@ -1103,31 +1166,42 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 			paymentState, expiry := "Conta não vinculada", time.Time{}
 			if ac != nil {
 				username, customerName, expiry = ac.Username, ac.Name, ac.Expiry
-				lastPay := latestPayment[ac.Username]
-				switch {
-				case ac.Blocked:
-					paymentState = "Bloqueado"
-				case ac.Expiry.After(now) && lastPay != nil && lastPay.Status == "approved":
-					paymentState = "Pago · em dia"
-				case ac.Expiry.After(now) && lastPay != nil && lastPay.Status == "pending":
-					paymentState = "Acesso ativo · Pix pendente"
-				case ac.Expiry.After(now):
-					paymentState = "Acesso ativo · cortesia"
-				case lastPay != nil && lastPay.Status == "pending":
-					paymentState = "Pix pendente"
-				default:
-					paymentState = "Vencido"
-				}
+				approvedPay := latestApprovedPayment[ac.Username]
+				pendingPay := latestPendingPayment[ac.Username]
+				// Uma nova tentativa pendente não desfaz um Pix já aprovado
+				// que sustenta o acesso atualmente válido.
+				paymentState = connectedPaymentStatus(ac, approvedPay, pendingPay, now)
 			}
-			hostName := d.HostName
-			if hostName == "" {
-				hostName = "Nome não informado pelo aparelho"
-			}
+			hostName := deviceNameByMAC[d.MAC]
+			if hostName == "" { hostName = d.HostName }
+			if hostName == "" { hostName = "Nome não informado pelo aparelho" }
+			seenMAC[d.MAC] = true
 			connected = append(connected, map[string]any{
 				"username": username, "name": customerName, "mac": d.MAC,
 				"ip": d.IP, "device_name": hostName, "uptime": d.Uptime,
 				"payment_status": paymentState, "expiry": expiry,
+				"connected": d.Connected, "connection_status": "Conectado",
 			})
+		}
+		// Inclui também os aparelhos cadastrados que não aparecem no Hotspot:
+		// eles ficam visíveis como desconectados, em vez de sumirem da tabela.
+		for _, ac := range accountByUser {
+			for _, dev := range ac.Devices {
+				if seenMAC[dev.MAC] { continue }
+				approvedPay := latestApprovedPayment[ac.Username]
+				pendingPay := latestPendingPayment[ac.Username]
+				hostName := dev.Name
+				if hostName == "" { hostName = "Nome não informado pelo aparelho" }
+				status := connectedPaymentStatus(ac, approvedPay, pendingPay, now)
+				if dev.Status == "pending" { status = "Aparelho aguardando aprovação" }
+				if dev.Status == "blocked" { status = "Aparelho bloqueado" }
+				connected = append(connected, map[string]any{
+					"username": ac.Username, "name": ac.Name, "mac": dev.MAC,
+					"ip": "—", "device_name": hostName, "uptime": "—",
+					"payment_status": status, "expiry": ac.Expiry,
+					"connected": false, "connection_status": "Desconectado",
+				})
+			}
 		}
 	}
 	writeJSON(w, 200, map[string]any{
@@ -1135,8 +1209,57 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		"accounts": accs, "payments": pays,
 		"settings": map[string]any{"provider": set.Provider, "has_token": hasToken, "price": set.PriceCents,
 			"days": set.PlanDays, "providers": names},
-		"max_devices": a.cfg.MaxDevices, "dev": a.dev,
+		"max_devices": 3, "daily_courtesy": courtesySnapshot, "dev": a.dev,
 	})
+}
+
+func paymentVisibleInAdmin(p *Payment, now time.Time) bool {
+	if p == nil {
+		return false
+	}
+	return p.Status != "pending" || (!p.Created.Before(now.Add(-time.Hour)) && !p.Created.After(now))
+}
+
+func connectedPaymentStatus(ac *Account, approvedPay, pendingPay *Payment, now time.Time) string {
+	switch {
+	case ac == nil:
+		return "Conta não vinculada"
+	case ac.Blocked:
+		return "Bloqueado"
+	case ac.Expiry.After(now) && approvedPay != nil:
+		return "Acesso ativo · Pix pago"
+	case ac.Expiry.After(now):
+		return "Acesso ativo · cortesia"
+	case pendingPay != nil && pendingPay.Status == "pending" && !pendingPay.Created.Before(now.Add(-time.Hour)) && !pendingPay.Created.After(now):
+		return "Pix pendente"
+	default:
+		return "Vencido"
+	}
+}
+
+func grantDailyCourtesy(state *State, username, mac string, now time.Time) int {
+	loc, err := time.LoadLocation("America/Sao_Paulo")
+	if err != nil { loc = time.FixedZone("BRT", -3*60*60) }
+	day := now.In(loc).Format("2006-01-02")
+	if state.DailyCourtesy == nil { state.DailyCourtesy = map[string]CourtesyRecord{} }
+	key := username + "|" + day
+	if _, ok := state.DailyCourtesy[key]; ok { return 0 }
+	// Compatibilidade com o formato antigo, antes da migração do histórico.
+	if previous, ok := state.DailyCourtesy[username]; ok && previous.Date == day { return 0 }
+	until := now.Add(10*time.Minute)
+	state.DailyCourtesy[key] = CourtesyRecord{Username:username, Date:day, MAC:mac, Granted:now, Until:until}
+	if state.Windows == nil { state.Windows = map[string]time.Time{} }
+	if state.LastWindow == nil { state.LastWindow = map[string]time.Time{} }
+	state.Windows[mac] = until
+	state.LastWindow[mac] = now
+	return 10
+}
+
+func courtesyRecords(records map[string]CourtesyRecord) []CourtesyRecord {
+	out:=make([]CourtesyRecord,0,len(records))
+	for _,v:=range records {out=append(out,v)}
+	sort.Slice(out,func(i,j int)bool{return out[i].Granted.After(out[j].Granted)})
+	return out
 }
 
 func errorString(err error) string {
@@ -1177,11 +1300,86 @@ func (a *App) adminDeviceRemove(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	a.removeDevice(in.Username, normMAC(in.MAC))
+	if err:=a.removeDevice(in.Username,normMAC(in.MAC));err!=nil{fail(w,400,err.Error());return}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // days > 0 soma dias de acesso (cortesia); days == 0 corta o acesso agora.
+func (a *App) adminDeviceDecision(w http.ResponseWriter,r *http.Request) {
+	var in struct { Username string `json:"username"`; MAC string `json:"mac"`; Approve bool `json:"approve"` }
+	if !readJSON(w,r,&in){return}; mac:=normMAC(in.MAC); if mac=="" {fail(w,400,"MAC inválido");return}
+	a.st.mu.Lock(); acc:=a.st.S.Accounts[in.Username]
+	if acc==nil {a.st.mu.Unlock();fail(w,404,"conta não encontrada");return}
+	oldDevices:=append([]Device(nil),acc.Devices...)
+	oldLimit:=acc.DeviceLimit
+	found:=false
+	for i:=range acc.Devices {d:=&acc.Devices[i];if d.MAC!=mac||d.Status!="pending"{continue};found=true
+		if in.Approve {n:=0;for _,x:=range acc.Devices{if x.Status==""||x.Status=="approved"{n++}}
+			if n>=3 {a.st.mu.Unlock();fail(w,409,"Limite máximo de 3 aparelhos atingido.");return}
+			// Aprovar a solicitação também autoriza a vaga correspondente.
+			// O administrador pode ajustar o limite manualmente depois.
+			if n>=acc.DeviceLimit { acc.DeviceLimit=n+1 }
+			d.Status="approved";d.Approved=time.Now()
+		}else{acc.Devices=append(acc.Devices[:i],acc.Devices[i+1:]...)}
+		break
+	}
+	if !found {a.st.mu.Unlock();fail(w,404,"solicitação não encontrada");return}
+	if err:=a.st.save();err!=nil {
+		acc.Devices=oldDevices
+		acc.DeviceLimit=oldLimit
+		a.st.mu.Unlock()
+		fail(w,500,"Não foi possível salvar a decisão.")
+		return
+	}
+	a.st.mu.Unlock()
+	go a.reconcile()
+	writeJSON(w,200,map[string]bool{"ok":true})
+}
+
+func (a *App) adminDeviceBlock(w http.ResponseWriter,r *http.Request) {
+	var in struct { Username string `json:"username"`; MAC string `json:"mac"`; Blocked bool `json:"blocked"` }
+	if !readJSON(w,r,&in){return}
+	mac:=normMAC(in.MAC);if mac==""{fail(w,400,"MAC inválido");return}
+	a.st.mu.Lock()
+	acc:=a.st.S.Accounts[in.Username]
+	if acc==nil{a.st.mu.Unlock();fail(w,404,"conta não encontrada");return}
+	found:=false
+	for i:=range acc.Devices {
+		d:=&acc.Devices[i]
+		if d.MAC!=mac {continue}
+		if d.Status=="pending" {a.st.mu.Unlock();fail(w,409,"Aparelho ainda aguarda aprovação ou recusa.");return}
+		if in.Blocked {
+			d.Status="blocked"
+		} else {
+			approved:=0
+			for _,other:=range acc.Devices {if other.Status==""||other.Status=="approved"{approved++}}
+			if approved>=acc.DeviceLimit || approved>=3 {a.st.mu.Unlock();fail(w,409,"Não há vaga autorizada disponível. Aumente o limite antes de desbloquear.");return}
+			d.Status="approved";if d.Approved.IsZero(){d.Approved=time.Now()}
+		}
+		found=true
+		break
+	}
+	if !found{a.st.mu.Unlock();fail(w,404,"aparelho não encontrado");return}
+	err:=a.st.save()
+	a.st.mu.Unlock()
+	if err!=nil{fail(w,500,"Não foi possível salvar a alteração.");return}
+	go a.reconcile()
+	writeJSON(w,200,map[string]bool{"ok":true})
+}
+
+func (a *App) adminDeviceLimit(w http.ResponseWriter,r *http.Request) {
+	var in struct {Username string `json:"username"`;Limit int `json:"limit"`}
+	if !readJSON(w,r,&in){return};if in.Limit<1||in.Limit>3{fail(w,400,"O limite deve ser entre 1 e 3.");return}
+	a.st.mu.Lock();acc:=a.st.S.Accounts[in.Username];if acc==nil{a.st.mu.Unlock();fail(w,404,"conta não encontrada");return}
+	n:=0;for _,d:=range acc.Devices{if d.Status==""||d.Status=="approved"{n++}}
+	if in.Limit<n{a.st.mu.Unlock();fail(w,409,"Remova aparelhos autorizados antes de reduzir o limite.");return}
+	oldLimit:=acc.DeviceLimit
+	acc.DeviceLimit=in.Limit;err:=a.st.save()
+	if err!=nil {acc.DeviceLimit=oldLimit}
+	a.st.mu.Unlock();if err!=nil{fail(w,500,"erro ao salvar");return}
+	writeJSON(w,200,map[string]bool{"ok":true})
+}
+
 func (a *App) adminGrant(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username string `json:"username"`

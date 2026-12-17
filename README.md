@@ -6,11 +6,12 @@ Portal de internet paga (Pix) para MikroTik, **tudo dentro do próprio roteador*
 ## O que faz
 
 - Cliente se cadastra (nome, telefone, e-mail, usuário, senha) e entra.
-- Cada conta tem até **3 aparelhos** (MAC). O MAC é descoberto pelo **roteador** (via IP de origem), não pelo navegador.
+- Cada conta começa com **1 aparelho autorizado**. Um terceiro pode ser solicitado pelo cliente e só recebe internet após aprovação do administrador; o teto é **3**.
+- O portal pode guardar um identificador do navegador para facilitar o cadastro, mas ele não concede autorização: cada MAC novo é tratado como um aparelho novo e precisa caber no limite ou aguardar aprovação. O MAC observado pelo MikroTik é a identidade usada para liberar/bloquear o acesso.
 - Paga **R$ 15,00 por 30 dias** (editável no painel) via **Pix Mercado Pago**.
 - O acesso só é liberado quando **o servidor confirma** o pagamento na API do Mercado Pago (valor, referência e moeda conferidos). Não usa webhook: o roteador é quem consulta, então CGNAT não atrapalha.
 - Painel admin (só pela rede interna): ver clientes e aparelhos, **ver dispositivos conectados em tempo real** (usuário, MAC, IP, nome anunciado pelo aparelho, tempo conectado e situação do pagamento), **bloquear/liberar**, remover aparelho, dar dias de cortesia, cortar acesso, trocar senha de cliente, **trocar forma de pagamento / token / preço**, ver pagamentos, baixar backup.
-- Janela de 10 minutos de internet ao gerar o Pix (para abrir o app do banco), no máximo 1 vez a cada 6 h por aparelho. `PAY_WINDOW_MIN=0` desliga.
+- Cortesia de **10 minutos uma vez por dia por conta**, quando o cliente tenta gerar o Pix, usando a data de Brasília. Ela não altera nem renova a validade do plano pago.
 
 ## Como funciona (resumo)
 
@@ -44,8 +45,8 @@ Sem `ROUTER_URL`, ele usa um roteador e um gateway **falsos** (o Pix "aprova" em
 | `ADMIN_USER` | `ernesto` | |
 | `ADMIN_CIDRS` | `192.168.88.0/24` | quem pode abrir o painel |
 | `PRICE_CENTS` / `PLAN_DAYS` | `1500` / `30` | valores iniciais (o preço depois muda no painel) |
-| `MAX_DEVICES` | `3` | |
-| `PAY_WINDOW_MIN` / `PAY_WINDOW_COOLDOWN_MIN` | `10` / `360` | |
+| `MAX_DEVICES` | `3` | teto absoluto de aparelhos; novas contas começam com limite 1, ajustável pelo administrador |
+| `PAY_WINDOW_MIN` / `PAY_WINDOW_COOLDOWN_MIN` | `10` / `360` | Mantidas por compatibilidade; a cortesia atual é 10 min por conta/dia de Brasília. |
 | `DATA_DIR` | `/data` | onde fica `state.json` |
 | `TLS_ADDR` | `:8443` | endereço/porta HTTPS adicional |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | vazio / vazio | caminhos do certificado e da chave PEM; devem ser definidos juntos. Ex.: `/data/tls.crt` e `/data/tls.key`. Se ambos ficarem vazios, HTTPS fica desligado e HTTP :8080 continua igual. |
@@ -65,7 +66,7 @@ conferidas no provedor que as criou, mesmo se você trocar depois.
 ## Limites conhecidos (leia)
 
 - **HTTPS opcional e paralelo.** Por padrão, o portal continua em HTTP na porta 8080. Quando `TLS_CERT_FILE` e `TLS_KEY_FILE` são configurados juntos, o mesmo aplicativo também atende HTTPS na porta 8443; a porta HTTP não é removida nem redirecionada automaticamente. Cookies de sessão recebem `Secure` somente nas conexões HTTPS. Para usar HTTPS, o certificado precisa corresponder ao nome DNS acessado e a autoridade certificadora local precisa ser confiada nos aparelhos. Não habilite o redirecionamento do Hotspot antes de testar o HTTPS. Enquanto o HTTP permanecer acessível, ele não protege senhas em trânsito; use-o apenas como compatibilidade durante a migração.
-- **Identidade = MAC.** Aparelhos com "MAC privado/aleatório" (iOS/Android) podem gerar MAC diferente por rede; peça aos clientes para desligar esse recurso para esta rede. MAC pode ser clonado por quem souber.
+- **Identificação do aparelho:** o identificador do navegador não substitui o MAC e não transfere autorização. Se o MAC mudar (inclusive por MAC privado/aleatório), o novo MAC precisa ser cadastrado e aprovado conforme o limite. Isso evita que um identificador enviado pelo próprio cliente seja usado para clonar a autorização. MAC pode ser clonado por quem souber.
 - A tela de conectados usa as sessões ativas do Hotspot. O nome do aparelho só aparece quando o cliente o anuncia na concessão DHCP; caso contrário, será mostrado "Nome não informado pelo aparelho".
 - **Estorno/chargeback** depois de aprovado **não** é detectado: confira no painel do Mercado Pago e corte o acesso no painel.
 - **Sem recuperação automática de senha** (e-mail/SMS): o admin troca a senha pelo painel.
