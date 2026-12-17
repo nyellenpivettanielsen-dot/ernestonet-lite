@@ -624,6 +624,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/admin/logout", method("POST", a.adminOnly(a.adminLogout)))
 	mux.HandleFunc("/admin/api/overview", method("GET", a.adminOnly(a.adminOverview)))
 	mux.HandleFunc("/admin/api/block", method("POST", a.adminOnly(a.adminBlock)))
+	mux.HandleFunc("/admin/api/account/delete", method("POST", a.adminOnly(a.adminDeleteAccount)))
 	mux.HandleFunc("/admin/api/device/remove", method("POST", a.adminOnly(a.adminDeviceRemove)))
 	mux.HandleFunc("/admin/api/device/decision", method("POST", a.adminOnly(a.adminDeviceDecision)))
 	mux.HandleFunc("/admin/api/device/limit", method("POST", a.adminOnly(a.adminDeviceLimit)))
@@ -1363,6 +1364,79 @@ func (a *App) adminBlock(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "conta não encontrada")
 		return
 	}
+	a.reconcile()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// adminDeleteAccount remove a conta, encerra cobranças pendentes e reconcilia os acessos no roteador.
+// O histórico financeiro permanece preservado; pagamentos pendentes são cancelados para não reativar a conta.
+func (a *App) adminDeleteAccount(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username string `json:"username"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	username := strings.ToLower(strings.TrimSpace(in.Username))
+	if username == "" {
+		fail(w, 400, "usuário inválido")
+		return
+	}
+
+	a.st.mu.Lock()
+	acc := a.st.S.Accounts[username]
+	if acc == nil {
+		a.st.mu.Unlock()
+		fail(w, 404, "cliente não encontrado")
+		return
+	}
+	oldPending := map[string]string{}
+	for ref, payment := range a.st.S.Payments {
+		if payment.Username == username && payment.Status == "pending" {
+			oldPending[ref] = payment.Status
+			payment.Status = "cancelled"
+		}
+	}
+	oldWindows := map[string]time.Time{}
+	oldLastWindows := map[string]time.Time{}
+	for _, device := range acc.Devices {
+		mac := normMAC(device.MAC)
+		if mac == "" {
+			continue
+		}
+		if until, ok := a.st.S.Windows[mac]; ok {
+			oldWindows[mac] = until
+			delete(a.st.S.Windows, mac)
+		}
+		if until, ok := a.st.S.LastWindow[mac]; ok {
+			oldLastWindows[mac] = until
+			delete(a.st.S.LastWindow, mac)
+		}
+	}
+	oldCourtesy := map[string]CourtesyRecord{}
+	for key, record := range a.st.S.DailyCourtesy {
+		if record.Username == username {
+			oldCourtesy[key] = record
+			delete(a.st.S.DailyCourtesy, key)
+		}
+	}
+	delete(a.st.S.Accounts, username)
+	if err := a.st.save(); err != nil {
+		a.st.S.Accounts[username] = acc
+		for ref, status := range oldPending {
+			a.st.S.Payments[ref].Status = status
+		}
+		for mac, until := range oldWindows { a.st.S.Windows[mac] = until }
+		for mac, until := range oldLastWindows { a.st.S.LastWindow[mac] = until }
+		for key, record := range oldCourtesy { a.st.S.DailyCourtesy[key] = record }
+		a.st.mu.Unlock()
+		fail(w, 500, "não foi possível salvar a exclusão do cliente")
+		return
+	}
+	a.st.mu.Unlock()
+
+	// Sessões do cliente deixam de autenticar porque a conta não existe mais.
+	// A reconciliação remove os ip-bindings ErnestoNet e desconecta os MACs cadastrados.
 	a.reconcile()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
