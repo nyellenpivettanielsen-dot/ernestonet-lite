@@ -615,6 +615,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/logout", method("POST", a.apiLogout))
 	mux.HandleFunc("/api/me", method("GET", a.apiMe))
 	mux.HandleFunc("/api/device/add", method("POST", a.apiDeviceAdd))
+	mux.HandleFunc("/api/device/rename", method("POST", a.apiDeviceRename))
 	mux.HandleFunc("/api/device/remove", method("POST", a.apiDeviceRemove))
 	mux.HandleFunc("/api/pay", method("POST", a.apiPay))
 	mux.HandleFunc("/api/pay/status", method("GET", a.apiPayStatus))
@@ -913,6 +914,78 @@ func (a *App) apiDeviceAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	a.st.mu.Unlock()
 	writeJSON(w, 200, map[string]string{"status":status})
+}
+
+// apiDeviceRename altera exclusivamente o nome do registro identificado pelo MAC.
+func (a *App) apiDeviceRename(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		MAC  string `json:"mac"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u := a.userFrom(r)
+	if u == "" {
+		fail(w, 401, "faça login")
+		return
+	}
+	if err := a.renameDevice(u, normMAC(in.MAC), strings.TrimSpace(in.ID), strings.TrimSpace(in.Name)); err != nil {
+		switch {
+		case errors.Is(err, errDeviceNotFound):
+			fail(w, 404, "aparelho não encontrado nesta conta")
+		case errors.Is(err, errDeviceIdentityMismatch):
+			fail(w, 409, "a identificação do aparelho mudou; atualize a página e tente novamente")
+		default:
+			fail(w, 400, err.Error())
+		}
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+var (
+	errDeviceNotFound = errors.New("aparelho não encontrado")
+	errDeviceIdentityMismatch = errors.New("identificação do aparelho não confere")
+)
+
+// renameDevice usa o MAC como chave estável e, quando informado, confere também o ID.
+// Não consulta o MAC da conexão HTTP: o usuário pode renomear qualquer aparelho da própria conta.
+func (a *App) renameDevice(username, mac, id, name string) error {
+	if mac == "" {
+		return errors.New("MAC inválido")
+	}
+	if name == "" {
+		return errors.New("informe um nome para o aparelho")
+	}
+	if len([]rune(name)) > 40 {
+		return errors.New("o nome do aparelho deve ter até 40 caracteres")
+	}
+
+	a.st.mu.Lock()
+	defer a.st.mu.Unlock()
+	acc := a.st.S.Accounts[username]
+	if acc == nil {
+		return errors.New("conta não encontrada")
+	}
+	for i := range acc.Devices {
+		d := &acc.Devices[i]
+		if d.MAC != mac {
+			continue
+		}
+		if id != "" && d.ID != "" && d.ID != id {
+			return errDeviceIdentityMismatch
+		}
+		oldName := d.Name
+		d.Name = name
+		if err := a.st.save(); err != nil {
+			d.Name = oldName
+			return errors.New("não foi possível salvar o nome do aparelho")
+		}
+		return nil
+	}
+	return errDeviceNotFound
 }
 
 func (a *App) apiDeviceRemove(w http.ResponseWriter, r *http.Request) {
