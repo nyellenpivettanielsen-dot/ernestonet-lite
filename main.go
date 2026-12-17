@@ -730,20 +730,19 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	a.st.mu.Lock()
 	acc:=a.st.S.Accounts[u]
 	if acc==nil { a.st.mu.Unlock(); return errors.New("conta inexistente") }
-	// Mantém a regra legada de que um MAC pertence a uma única conta,
-	// inclusive quando a identidade persistente atualiza um MAC já cadastrado.
-	for _, other := range a.st.S.Accounts {
-		if other == acc { continue }
-		keep := other.Devices[:0]
-		for _, d := range other.Devices { if d.MAC != mac { keep = append(keep,d) } }
-		other.Devices = keep
-	}
 	for i:=range acc.Devices {
 		d:=&acc.Devices[i]
 		if d.MAC==mac {
 			changed := name != "" && d.Name != name
 			if name!="" {d.Name=name}
 			if d.Status=="" {d.Status="approved"; changed=true}
+			// Remove cadastro duplicado do mesmo MAC em outras contas.
+			for _, other := range a.st.S.Accounts {
+				if other == acc { continue }
+				keep := other.Devices[:0]
+				for _, od := range other.Devices { if od.MAC != mac { keep = append(keep,od) } }
+				other.Devices = keep
+			}
 			if !changed { a.st.mu.Unlock(); return nil }
 			err:=a.st.save(); a.st.mu.Unlock()
 			if err==nil {go a.reconcile()}; return err
@@ -753,6 +752,14 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	approved:=0
 	for _,d:=range acc.Devices {if d.Status==""||d.Status=="approved" {approved++}}
 	if len(acc.Devices)>=3 {a.st.mu.Unlock(); return errLimit}
+	// A transferência de MAC só ocorre depois de confirmar que a nova conta
+	// pode cadastrar o dispositivo, evitando remover um cadastro em erro de limite.
+	for _, other := range a.st.S.Accounts {
+		if other == acc { continue }
+		keep := other.Devices[:0]
+		for _, od := range other.Devices { if od.MAC != mac { keep = append(keep,od) } }
+		other.Devices = keep
+	}
 	status:="pending"; approvedAt:=time.Time{}
 	if approved<limit {status="approved"; approvedAt=now}
 	// O identificador do navegador é controlável pelo cliente; nunca permite
