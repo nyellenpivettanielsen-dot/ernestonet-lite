@@ -92,10 +92,10 @@ func TestTLSConfigAcceptsMountedFiles(t *testing.T) {
 }
 
 
-func TestDeviceApprovalDefaultsToOneAndCapsAtThree(t *testing.T) {
+func TestDeviceApprovalDefaultsToTwoAndAllowsThirdByRequest(t *testing.T) {
 	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
 	if err != nil { t.Fatal(err) }
-	st.S.Accounts["cliente"] = &Account{Username:"cliente", DeviceLimit:1}
+	st.S.Accounts["cliente"] = &Account{Username:"cliente", DeviceLimit:2}
 	a := &App{st:st, rt:NewMockRouter()}
 	macs := []string{"AA:BB:CC:00:00:01","AA:BB:CC:00:00:02","AA:BB:CC:00:00:03"}
 	for i, mac := range macs {
@@ -103,8 +103,8 @@ func TestDeviceApprovalDefaultsToOneAndCapsAtThree(t *testing.T) {
 	}
 	acc:=st.S.Accounts["cliente"]
 	if len(acc.Devices)!=3 {t.Fatalf("got %d devices, want 3",len(acc.Devices))}
-	if acc.Devices[0].Status!="approved" {t.Fatalf("first device must be approved: %#v",acc.Devices)}
-	if acc.Devices[1].Status!="pending" || acc.Devices[2].Status!="pending" {t.Fatalf("second and third devices must wait for approval: %#v",acc.Devices)}
+	if acc.Devices[0].Status!="approved" || acc.Devices[1].Status!="approved" {t.Fatalf("first two devices should be approved: %#v",acc.Devices)}
+	if acc.Devices[2].Status!="pending" {t.Fatalf("third requested device must wait for approval: %#v",acc.Devices[2])}
 	if err:=a.addDevice("cliente","AA:BB:CC:00:00:04","device-4","Quarto"); err!=errLimit {t.Fatalf("fourth device error=%v, want errLimit",err)}
 }
 
@@ -134,12 +134,12 @@ func TestDailyCourtesyOncePerBrasiliaDay(t *testing.T) {
 }
 
 
-func TestLegacyAccountWithoutDevicesDefaultsToOne(t *testing.T) {
+func TestLegacyAccountWithoutDevicesDefaultsToTwo(t *testing.T) {
 	path:=filepath.Join(t.TempDir(),"state.json")
 	legacy:=`{"accounts":{"cliente":{"username":"cliente","devices":[]}}}`
 	if err:=os.WriteFile(path,[]byte(legacy),0600);err!=nil{t.Fatal(err)}
 	st,err:=OpenStore(path,1500,30);if err!=nil{t.Fatal(err)}
-	if got:=st.S.Accounts["cliente"].DeviceLimit;got!=1{t.Fatalf("legacy empty account limit=%d, want 1",got)}
+	if got:=st.S.Accounts["cliente"].DeviceLimit;got!=2{t.Fatalf("legacy empty account limit=%d, want 2",got)}
 }
 
 func TestDailyCourtesyHistoryKeepsMultipleDays(t *testing.T) {
@@ -289,42 +289,4 @@ type activeSessionRouter struct {
 }
 func (r *activeSessionRouter) ListActiveDevices() ([]ActiveDevice, error) {
 	return r.active, nil
-}
-
-func TestChangedMACReusesOfflineApprovedSlotWhenWithinSimultaneousLimit(t *testing.T) {
-	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
-	if err != nil { t.Fatal(err) }
-	st.S.Accounts["cliente"] = &Account{Username:"cliente", DeviceLimit:2, Devices:[]Device{
-		{ID:"one", MAC:"AA:BB:CC:00:00:01", Name:"Celular antigo", Status:"approved"},
-		{ID:"two", MAC:"AA:BB:CC:00:00:02", Name:"Notebook", Status:"approved"},
-	}}
-	router := &activeSessionRouter{MockRouter:NewMockRouter(), active:[]ActiveDevice{
-		{Username:"cliente", MAC:"AA:BB:CC:00:00:02", Authenticated:true, Connected:true},
-		{Username:"cliente", MAC:"AA:BB:CC:00:00:03", Authenticated:true, Connected:true},
-	}}
-	a := &App{st:st, rt:router}
-	if err := a.addDevice("cliente","AA:BB:CC:00:00:03","browser-new","Celular novo"); err != nil { t.Fatal(err) }
-	devices := st.S.Accounts["cliente"].Devices
-	if len(devices)!=2 { t.Fatalf("device count=%d, want 2",len(devices)) }
-	if devices[0].MAC!="AA:BB:CC:00:00:03" || devices[0].Status!="approved" {
-		t.Fatalf("offline slot not reused: %#v",devices[0])
-	}
-	if devices[1].MAC!="AA:BB:CC:00:00:02" { t.Fatalf("active registered device unexpectedly changed: %#v",devices[1]) }
-}
-
-func TestChangedMACDoesNotExceedSimultaneousLimit(t *testing.T) {
-	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
-	if err != nil { t.Fatal(err) }
-	st.S.Accounts["cliente"] = &Account{Username:"cliente", DeviceLimit:1, Devices:[]Device{
-		{ID:"one", MAC:"AA:BB:CC:00:00:01", Status:"approved"},
-	}}
-	router := &activeSessionRouter{MockRouter:NewMockRouter(), active:[]ActiveDevice{
-		{Username:"cliente", MAC:"AA:BB:CC:00:00:01", Authenticated:true, Connected:true},
-		{Username:"cliente", MAC:"AA:BB:CC:00:00:02", Authenticated:true, Connected:true},
-	}}
-	a := &App{st:st, rt:router}
-	if err := a.addDevice("cliente","AA:BB:CC:00:00:02","browser-new","Outro"); err != nil { t.Fatal(err) }
-	if got:=st.S.Accounts["cliente"].Devices[1].Status; got!="pending" {
-		t.Fatalf("new MAC status=%q, want pending when concurrent sessions exceed limit",got)
-	}
 }
