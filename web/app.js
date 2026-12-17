@@ -119,7 +119,7 @@
         el('button', { type: 'button', class: 'sec sm', onclick: async function () {
           var name = prompt('Nome deste aparelho:', d.name || 'Meu aparelho');
           if (name === null) return;
-          try { await api('/api/device/add', { id: d.id || deviceIdentity(), name: name }); say('Nome do aparelho atualizado.', true); load(); }
+          try { await api('/api/device/rename', { mac: d.mac, id: d.id || '', name: name }); say('Nome do aparelho atualizado.', true); load(); }
           catch (e) { say(e.message); }
         } }, 'Renomear'),
         el('button', { type: 'button', class: 'sec sm', onclick: function () { removeDev(d.mac); } }, 'Remover')));
