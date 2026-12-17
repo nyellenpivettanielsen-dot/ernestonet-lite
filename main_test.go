@@ -229,3 +229,45 @@ func TestAdminCanBlockAndUnblockIndividualDevice(t *testing.T) {
 	if code:=call(false);code!=200{t.Fatalf("unblock status=%d",code)}
 	if st.S.Accounts["cliente"].Devices[0].Status!="approved"{t.Fatal("device was not unblocked")}
 }
+
+
+func TestPaymentsVisibleOnlyForLastSixtyMinutes(t *testing.T) {
+	now := time.Date(2026, 12, 17, 20, 0, 0, 0, time.FixedZone("BRT", -3*60*60))
+	tests := []struct {
+		name string
+		created time.Time
+		want bool
+	}{
+		{"within window", now.Add(-59*time.Minute), true},
+		{"exactly sixty minutes", now.Add(-time.Hour), true},
+		{"older than sixty minutes", now.Add(-time.Hour-time.Second), false},
+		{"future timestamp", now.Add(time.Minute), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &Payment{Created: tt.created, Status: "pending"}
+			if got := paymentWithinRecentWindow(p, now); got != tt.want {
+				t.Fatalf("paymentWithinRecentWindow()=%v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestConnectedStatusShowsPaidDespiteNewPendingPix(t *testing.T) {
+	now := time.Date(2026, 12, 17, 20, 0, 0, 0, time.FixedZone("BRT", -3*60*60))
+	account := &Account{Expiry: now.Add(10*24*time.Hour)}
+	approved := &Payment{Status: "approved", Paid: now.Add(-time.Hour)}
+	pending := &Payment{Status: "pending", Created: now.Add(-time.Minute)}
+	if got := connectedPaymentStatus(account, approved, pending, now); got != "Acesso ativo · Pix pago" {
+		t.Fatalf("status=%q, want paid access", got)
+	}
+}
+
+func TestConnectedStatusDoesNotKeepOldPendingPix(t *testing.T) {
+	now := time.Date(2026, 12, 17, 20, 0, 0, 0, time.FixedZone("BRT", -3*60*60))
+	account := &Account{Expiry: now.Add(-time.Minute)}
+	pending := &Payment{Status: "pending", Created: now.Add(-time.Hour-time.Second)}
+	if got := connectedPaymentStatus(account, nil, pending, now); got != "Vencido" {
+		t.Fatalf("status=%q, want expired when pending Pix is older than one hour", got)
+	}
+}
