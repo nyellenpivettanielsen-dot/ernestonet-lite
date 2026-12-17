@@ -899,27 +899,26 @@ func (a *App) apiDeviceRemove(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "faça login")
 		return
 	}
-	a.removeDevice(u, normMAC(in.MAC))
+	if err:=a.removeDevice(u,normMAC(in.MAC));err!=nil{fail(w,400,err.Error());return}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-func (a *App) removeDevice(u, mac string) {
-	if mac == "" {
-		return
-	}
+func (a *App) removeDevice(u, mac string) error {
+	if mac == "" { return errors.New("MAC inválido") }
 	a.st.mu.Lock()
-	if acc := a.st.S.Accounts[u]; acc != nil {
-		keep := acc.Devices[:0]
-		for _, d := range acc.Devices {
-			if d.MAC != mac {
-				keep = append(keep, d)
-			}
-		}
-		acc.Devices = keep
-		_ = a.st.save()
-	}
+	acc:=a.st.S.Accounts[u]
+	if acc==nil { a.st.mu.Unlock(); return errors.New("conta não encontrada") }
+	original:=append([]Device(nil),acc.Devices...)
+	keep:=acc.Devices[:0]
+	for _,d:=range acc.Devices { if d.MAC!=mac { keep=append(keep,d) } }
+	if len(keep)==len(acc.Devices) { a.st.mu.Unlock(); return errors.New("aparelho não encontrado") }
+	acc.Devices=keep
+	err:=a.st.save()
+	if err!=nil { acc.Devices=original }
 	a.st.mu.Unlock()
+	if err!=nil { return errors.New("não foi possível salvar a remoção do aparelho") }
 	go a.reconcile()
+	return nil
 }
 
 func (a *App) apiPay(w http.ResponseWriter, r *http.Request) {
@@ -1228,7 +1227,7 @@ func (a *App) adminDeviceRemove(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	a.removeDevice(in.Username, normMAC(in.MAC))
+	if err:=a.removeDevice(in.Username,normMAC(in.MAC));err!=nil{fail(w,400,err.Error());return}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
