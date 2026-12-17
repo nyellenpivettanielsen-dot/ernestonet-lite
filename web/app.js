@@ -86,11 +86,15 @@
     st.replaceChildren();
     var exp = fmt(me.expiry);
     st.appendChild(el('h2', {}, 'Olá, ' + me.name.split(' ')[0]));
+    st.appendChild(el('p', {class:'hint'}, me.plan_name || ('Plano de ' + me.days + ' dias')));
     if (me.active && exp) {
       st.appendChild(el('p', {}, el('span', { class: 'pill on' }, 'Acesso ativo'), ' até ' + exp));
       var expiryMs = new Date(me.expiry).getTime();
       var countdown = el('p', { class: 'hint' }, '');
       st.appendChild(countdown);
+      var progress = el('div',{class:'progress'},el('div',{class:'progress-fill'}));
+      progress.firstChild.style.width = Math.max(0,Math.min(100,Number(me.remaining_percent)||0)) + '%';
+      st.appendChild(progress);
       function tickExpiry() {
         var left = Math.max(0, expiryMs - Date.now());
         var days = Math.floor(left / 86400000), hours = Math.floor((left % 86400000) / 3600000);
