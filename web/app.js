@@ -113,10 +113,25 @@
       ta.value = p.qr_code;
       box.appendChild(ta);
       box.appendChild(el('p', {}, el('button', {
-        type: 'button', class: 'sec', onclick: function () {
-          ta.select();
-          if (navigator.clipboard) navigator.clipboard.writeText(ta.value);
-          say('Código copiado.', true);
+        type: 'button', class: 'sec', onclick: async function () {
+          var copied = false;
+          try {
+            if (navigator.clipboard && window.isSecureContext) {
+              await navigator.clipboard.writeText(ta.value);
+              copied = true;
+            }
+          } catch (e) { /* tenta alternativa compatível */ }
+          if (!copied) {
+            ta.focus();
+            ta.select();
+            ta.setSelectionRange(0, ta.value.length);
+            try { copied = document.execCommand('copy'); } catch (e) { copied = false; }
+          }
+          if (copied) {
+            say('Código Pix copiado. Cole no aplicativo do seu banco.', true);
+          } else {
+            say('Não foi possível copiar automaticamente. O código está selecionado: toque e segure e escolha Copiar.', false);
+          }
         }
       }, 'Copiar código')));
       if (p.window_min) box.appendChild(el('p', { class: 'hint' }, 'Liberamos ' + p.window_min + ' minutos de internet para você abrir o app do seu banco.'));
