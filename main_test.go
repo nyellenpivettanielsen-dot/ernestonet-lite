@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -53,4 +55,34 @@ func TestNormMAC(t *testing.T) {
 			t.Fatalf("%q deveria ser inválido", bad)
 		}
 	}
+}
+
+func TestTLSConfigOptionalAndPaired(t *testing.T) {
+ t.Setenv("ADMIN_PASS", "senha-admin-segura")
+ t.Setenv("SECRET_KEY", "chave-de-teste-com-mais-de-16")
+ t.Setenv("ROUTER_URL", "")
+ t.Setenv("TLS_CERT_FILE", "")
+ t.Setenv("TLS_KEY_FILE", "")
+ cfg, err := loadConfig()
+ if err != nil { t.Fatalf("HTTP legado deveria continuar válido sem TLS: %v", err) }
+ if cfg.Listen != ":8080" || cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" { t.Fatalf("padrões inesperados: %+v", cfg) }
+ t.Setenv("TLS_CERT_FILE", "/tmp/certificado-ausente")
+ if _, err := loadConfig(); err == nil { t.Fatal("configuração com apenas certificado deve falhar") }
+}
+
+func TestTLSConfigAcceptsMountedFiles(t *testing.T) {
+ dir := t.TempDir()
+ cert := filepath.Join(dir, "tls.crt")
+ key := filepath.Join(dir, "tls.key")
+ if err := os.WriteFile(cert, []byte("cert de teste"), 0600); err != nil { t.Fatal(err) }
+ if err := os.WriteFile(key, []byte("chave de teste"), 0600); err != nil { t.Fatal(err) }
+ t.Setenv("ADMIN_PASS", "senha-admin-segura")
+ t.Setenv("SECRET_KEY", "chave-de-teste-com-mais-de-16")
+ t.Setenv("ROUTER_URL", "")
+ t.Setenv("TLS_CERT_FILE", cert)
+ t.Setenv("TLS_KEY_FILE", key)
+ t.Setenv("TLS_ADDR", ":8443")
+ cfg, err := loadConfig()
+ if err != nil { t.Fatalf("arquivos montados deveriam ser aceitos: %v", err) }
+ if cfg.TLSAddr != ":8443" || cfg.TLSCertFile != cert || cfg.TLSKeyFile != key { t.Fatalf("configuração TLS inesperada: %+v", cfg) }
 }
