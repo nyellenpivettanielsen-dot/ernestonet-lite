@@ -1080,10 +1080,10 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		accs = append(accs, accView{ac.Username, ac.Name, ac.Phone, ac.Email, ac.Blocked,
 			!ac.Blocked && ac.Expiry.After(now), ac.Expiry, devs, ac.DeviceLimit, a.st.S.Settings.PlanDays, ac.Created})
 	}
-	// A tela de pagamentos mostra apenas a janela recente. Os registros antigos
-	// permanecem no state.json para auditoria e conciliação; não são apagados.
+	// Somente cobranças ainda pendentes expiram visualmente após 60 minutos.
+	// Pagamentos aprovados, failed e review permanecem no histórico sem limite.
 	for _, p := range a.st.S.Payments {
-		if !paymentWithinRecentWindow(p, now) {
+		if !paymentVisibleInAdmin(p, now) {
 			continue
 		}
 		cp := *p
@@ -1121,9 +1121,6 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	a.st.mu.Unlock()
 	sort.Slice(accs, func(i, j int) bool { return accs[i].Username < accs[j].Username })
 	sort.Slice(pays, func(i, j int) bool { return pays[i].Created.After(pays[j].Created) })
-	if len(pays) > 50 {
-		pays = pays[:50]
-	}
 	names := []string{}
 	for n := range a.providers {
 		names = append(names, n)
@@ -1167,8 +1164,11 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func paymentWithinRecentWindow(p *Payment, now time.Time) bool {
-	return p != nil && !p.Created.Before(now.Add(-time.Hour)) && !p.Created.After(now)
+func paymentVisibleInAdmin(p *Payment, now time.Time) bool {
+	if p == nil {
+		return false
+	}
+	return p.Status != "pending" || (!p.Created.Before(now.Add(-time.Hour)) && !p.Created.After(now))
 }
 
 func connectedPaymentStatus(ac *Account, approvedPay, pendingPay *Payment, now time.Time) string {
