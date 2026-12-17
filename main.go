@@ -898,7 +898,7 @@ func (a *App) apiPay(w http.ResponseWriter, r *http.Request) {
 	acc := a.st.S.Accounts[u]
 	registered := false
 	for _, d := range acc.Devices {
-		if mac != "" && d.MAC == mac {
+		if mac != "" && d.MAC == mac && (d.Status == "" || d.Status == "approved") {
 			registered = true
 		}
 	}
