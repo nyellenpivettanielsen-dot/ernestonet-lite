@@ -722,80 +722,84 @@ var errLimit = errors.New("limite de aparelhos atingido")
 
 func (a *App) addDevice(u, mac string, meta ...string) error {
 	mac = normMAC(mac)
-	if mac == "" { return errors.New("MAC inválido") }
+	if mac == "" {
+		return errors.New("MAC inválido")
+	}
 	id, name := "", ""
-	if len(meta)>0 { id=strings.TrimSpace(meta[0]) }
-	if len(meta)>1 { name=strings.TrimSpace(meta[1]) }
-	if len(id)>80 { id="" }; if len(name)>40 { name=name[:40] }
-	now:=time.Now()
+	if len(meta) > 0 { id = strings.TrimSpace(meta[0]) }
+	if len(meta) > 1 { name = strings.TrimSpace(meta[1]) }
+	if len(id) > 80 { id = "" }
+	if len(name) > 40 { name = name[:40] }
+	now := time.Now()
+
 	a.st.mu.Lock()
-cc:=a.st.S.Accounts[u]
-	if acc==nil { a.st.mu.Unlock(); return errors.New("conta inexistente") }
-	for i:=range acc.Devices {
-		d:=&acc.Devices[i]
-		if d.MAC==mac {
-			changed := name != "" && d.Name != name
-			if name!="" {d.Name=name}
-			if d.Status=="" {d.Status="approved"; changed=true}
-			// Remove cadastro duplicado do mesmo MAC em outras contas.
-			ownershipChanged := false
-			for _, other := range a.st.S.Accounts {
-				if other == acc { continue }
-				keep := other.Devices[:0]
-				for _, od := range other.Devices { if od.MAC != mac { keep = append(keep,od) } }
-				if len(keep) != len(other.Devices) { ownershipChanged = true }
-				other.Devices = keep
-			}
-			if !changed && !ownershipChanged { a.st.mu.Unlock(); return nil }
-			err:=a.st.save(); a.st.mu.Unlock()
-			if err==nil {go a.reconcile()}; return err
-		}
+	acc := a.st.S.Accounts[u]
+	if acc == nil {
+		a.st.mu.Unlock()
+		return errors.New("conta inexistente")
 	}
-	limit:=acc.DeviceLimit; if limit<1 {limit=1}; if limit>3 {limit=3}
-	approved:=0
-	for _,d:=range acc.Devices {if d.Status==""||d.Status=="approved" {approved++}}
-	if approved >= limit && activeSessions > 0 && activeSessions <= limit {
-		for i := range acc.Devices {
-			d := &acc.Devices[i]
-			if (d.Status == "" || d.Status == "approved") && !activeMACs[d.MAC] {
-				d.MAC = mac
-				if name != "" { d.Name = name }
-				d.Status = "approved"
-				d.Added, d.Requested, d.Approved = now, now, now
-				// Retira o MAC antigo de qualquer outra conta, sem transferir
-				// uma sessão ativa ou ultrapassar o limite simultâneo da conta.
-				for _, other := range a.st.S.Accounts {
-					if other == acc { continue }
-					keep := other.Devices[:0]
-					for _, od := range other.Devices { if od.MAC != mac { keep = append(keep, od) } }
-					other.Devices = keep
-				}
-				// O reconcile remove a autorização antiga após salvar.
-				err := a.st.save()
-				a.st.mu.Unlock()
-				if err == nil { go a.reconcile() }
-				return err
+	for i := range acc.Devices {
+		d := &acc.Devices[i]
+		if d.MAC != mac { continue }
+		changed := name != "" && d.Name != name
+		if name != "" { d.Name = name }
+		if d.Status == "" { d.Status = "approved"; changed = true }
+		ownershipChanged := false
+		for _, other := range a.st.S.Accounts {
+			if other == acc { continue }
+			keep := other.Devices[:0]
+			for _, od := range other.Devices {
+				if od.MAC != mac { keep = append(keep, od) }
 			}
+			if len(keep) != len(other.Devices) { ownershipChanged = true }
+			other.Devices = keep
 		}
+		if !changed && !ownershipChanged {
+			a.st.mu.Unlock()
+			return nil
+		}
+		err := a.st.save()
+		a.st.mu.Unlock()
+		if err == nil { go a.reconcile() }
+		return err
 	}
-	if len(acc.Devices)>=3 {a.st.mu.Unlock(); return errLimit}
-	// A transferência de MAC só ocorre depois de confirmar que a nova conta
-	// pode cadastrar o dispositivo, evitando remover um cadastro em erro de limite.
+
+	limit := acc.DeviceLimit
+	if limit < 1 { limit = 2 }
+	if limit > 3 { limit = 3 }
+	approved := 0
+	for _, d := range acc.Devices {
+		if d.Status == "" || d.Status == "approved" { approved++ }
+	}
+	if len(acc.Devices) >= 3 {
+		a.st.mu.Unlock()
+		return errLimit
+	}
 	for _, other := range a.st.S.Accounts {
 		if other == acc { continue }
 		keep := other.Devices[:0]
-		for _, od := range other.Devices { if od.MAC != mac { keep = append(keep,od) } }
+		for _, od := range other.Devices {
+			if od.MAC != mac { keep = append(keep, od) }
+		}
 		other.Devices = keep
 	}
-	status:="pending"; approvedAt:=time.Time{}
-	if approved<limit {status="approved"; approvedAt=now}
-	// O identificador do navegador é controlável pelo cliente; nunca permite
-	// transferir a autorização de um MAC para outro.
-	for _, d := range acc.Devices { if id!="" && d.ID==id && d.MAC!=mac { id="" ; break } }
-	if id=="" {id=randHex(16)}
-	acc.Devices=append(acc.Devices,Device{ID:id,MAC:mac,Name:name,Status:status,Added:now,Requested:now,Approved:approvedAt})
-	err:=a.st.save(); a.st.mu.Unlock()
-	if err==nil && status=="approved" {go a.reconcile()}
+	status := "pending"
+	approvedAt := time.Time{}
+	if approved < limit {
+		status = "approved"
+		approvedAt = now
+	}
+	for _, d := range acc.Devices {
+		if id != "" && d.ID == id && d.MAC != mac { id = ""; break }
+	}
+	if id == "" { id = randHex(16) }
+	acc.Devices = append(acc.Devices, Device{
+		ID: id, MAC: mac, Name: name, Status: status,
+		Added: now, Requested: now, Approved: approvedAt,
+	})
+	err := a.st.save()
+	a.st.mu.Unlock()
+	if err == nil && status == "approved" { go a.reconcile() }
 	return err
 }
 
