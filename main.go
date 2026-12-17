@@ -186,6 +186,11 @@ type App struct {
 	qr  map[string]Charge
 
 	lastCheck map[string]time.Time // usado só pelo laço de pagamentos
+
+	deviceStatusMu sync.RWMutex
+	deviceStatus []ActiveDevice
+	deviceStatusErr string
+	deviceStatusAt time.Time
 }
 
 func main() {
@@ -256,6 +261,7 @@ func main() {
 
 func (a *App) loop() {
 	a.reconcile()
+	a.refreshDeviceStatus()
 	t := time.NewTicker(5 * time.Second)
 	n := 0
 	for range t.C {
@@ -265,7 +271,34 @@ func (a *App) loop() {
 			a.reconcile()
 			a.cleanup()
 		}
+		// Verifica a presença dos aparelhos no MikroTik a cada 30 minutos.
+		if n%360 == 0 {
+			a.refreshDeviceStatus()
+		}
 	}
+}
+
+// refreshDeviceStatus consulta o roteador e publica um snapshot consistente para o painel.
+// Em caso de falha de comunicação, preserva o último snapshot e informa o erro;
+// nunca transforma uma falha de consulta em "todos desconectados".
+func (a *App) refreshDeviceStatus() {
+	devices, err := a.rt.ListActiveDevices()
+	a.deviceStatusMu.Lock()
+	defer a.deviceStatusMu.Unlock()
+	a.deviceStatusAt = time.Now()
+	if err != nil {
+		a.deviceStatusErr = err.Error()
+		log.Printf("verificação de dispositivos conectados: %v", err)
+		return
+	}
+	a.deviceStatus = append([]ActiveDevice(nil), devices...)
+	a.deviceStatusErr = ""
+}
+
+func (a *App) deviceStatusSnapshot() ([]ActiveDevice, string, time.Time) {
+	a.deviceStatusMu.RLock()
+	defer a.deviceStatusMu.RUnlock()
+	return append([]ActiveDevice(nil), a.deviceStatus...), a.deviceStatusErr, a.deviceStatusAt
 }
 
 func (a *App) cleanup() {
@@ -1235,7 +1268,9 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 
 	connected := []map[string]any{}
 	seenMAC := map[string]bool{}
-	activeDevices, activeErr := a.rt.ListActiveDevices()
+	activeDevices, activeErrText, checkedAt := a.deviceStatusSnapshot()
+	var activeErr error
+	if activeErrText != "" { activeErr = errors.New(activeErrText) }
 	if activeErr == nil {
 		for _, d := range activeDevices {
 			ac := accountByUser[d.Username]
@@ -1290,6 +1325,7 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		"settings": map[string]any{"provider": set.Provider, "has_token": hasToken, "price": set.PriceCents,
 			"days": set.PlanDays, "providers": names},
 		"max_devices": 3, "daily_courtesy": courtesySnapshot, "dev": a.dev,
+		"connected_checked_at": checkedAt, "connected_check_interval_seconds": int((30*time.Minute).Seconds()),
 	})
 }
 

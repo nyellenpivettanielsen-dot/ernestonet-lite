@@ -306,6 +306,32 @@ func (r *activeSessionRouter) ListActiveDevices() ([]ActiveDevice, error) {
 	return r.active, nil
 }
 
+func TestDeviceStatusRefreshCachesRouterSnapshotAndKeepsLastGoodDataOnError(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	router := &activeSessionRouter{MockRouter: NewMockRouter(), active: []ActiveDevice{{MAC:"AA:BB:CC:00:00:01", Connected:true}}}
+	a := &App{st:st, rt:router}
+	a.refreshDeviceStatus()
+	got, statusErr, checkedAt := a.deviceStatusSnapshot()
+	if statusErr != "" || len(got) != 1 || got[0].MAC != "AA:BB:CC:00:00:01" || checkedAt.IsZero() {
+		t.Fatalf("unexpected first snapshot: devices=%#v err=%q checked=%v", got, statusErr, checkedAt)
+	}
+	// Simula indisponibilidade do roteador: não declarar falsamente todos offline.
+	router.active = nil
+	failing := &failingActiveRouter{activeSessionRouter: router}
+	a.rt = failing
+	a.refreshDeviceStatus()
+	got, statusErr, checkedAt2 := a.deviceStatusSnapshot()
+	if len(got) != 1 || got[0].MAC != "AA:BB:CC:00:00:01" || statusErr == "" || checkedAt2.Before(checkedAt) {
+		t.Fatalf("last good snapshot was not preserved: devices=%#v err=%q checked=%v", got, statusErr, checkedAt2)
+	}
+}
+
+type failingActiveRouter struct { *activeSessionRouter }
+func (r *failingActiveRouter) ListActiveDevices() ([]ActiveDevice, error) {
+	return nil, errors.New("router offline")
+}
+
 
 func TestRenameDeviceWithThreeDevicesChangesOnlyMACAndIDMatch(t *testing.T) {
 	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
