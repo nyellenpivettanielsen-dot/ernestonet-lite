@@ -1248,8 +1248,10 @@ func (a *App) adminDeviceDecision(w http.ResponseWriter,r *http.Request) {
 		}else{acc.Devices=append(acc.Devices[:i],acc.Devices[i+1:]...)}
 		break
 	}
-	if found {_=a.st.save()};a.st.mu.Unlock()
-	if !found {fail(w,404,"solicitação não encontrada");return};go a.reconcile()
+	if !found {a.st.mu.Unlock();fail(w,404,"solicitação não encontrada");return}
+	if err:=a.st.save();err!=nil {a.st.mu.Unlock();fail(w,500,"Não foi possível salvar a decisão.");return}
+	a.st.mu.Unlock()
+	go a.reconcile()
 	writeJSON(w,200,map[string]bool{"ok":true})
 }
 
@@ -1290,7 +1292,10 @@ func (a *App) adminDeviceLimit(w http.ResponseWriter,r *http.Request) {
 	a.st.mu.Lock();acc:=a.st.S.Accounts[in.Username];if acc==nil{a.st.mu.Unlock();fail(w,404,"conta não encontrada");return}
 	n:=0;for _,d:=range acc.Devices{if d.Status==""||d.Status=="approved"{n++}}
 	if in.Limit<n{a.st.mu.Unlock();fail(w,409,"Remova aparelhos autorizados antes de reduzir o limite.");return}
-	acc.DeviceLimit=in.Limit;err:=a.st.save();a.st.mu.Unlock();if err!=nil{fail(w,500,"erro ao salvar");return}
+	oldLimit:=acc.DeviceLimit
+	acc.DeviceLimit=in.Limit;err:=a.st.save()
+	if err!=nil {acc.DeviceLimit=oldLimit}
+	a.st.mu.Unlock();if err!=nil{fail(w,500,"erro ao salvar");return}
 	writeJSON(w,200,map[string]bool{"ok":true})
 }
 
