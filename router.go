@@ -26,6 +26,7 @@ type ActiveDevice struct {
 	IP       string
 	HostName string
 	Uptime   string
+	Connected bool
 }
 
 // Router é a única parte que conversa com o RouterOS.
@@ -171,7 +172,7 @@ func (r *RosREST) ListActiveDevices() ([]ActiveDevice, error) {
 		}
 		out = append(out, ActiveDevice{
 			Username: username, MAC: mac, IP: str(host, "address"),
-			HostName: names[mac], Uptime: uptime,
+			HostName: names[mac], Uptime: uptime, Connected: true,
 		})
 	}
 	return out, nil
