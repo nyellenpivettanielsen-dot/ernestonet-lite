@@ -7,7 +7,7 @@ Portal de internet paga (Pix) para MikroTik, **tudo dentro do próprio roteador*
 
 - Cliente se cadastra (nome, telefone, e-mail, usuário, senha) e entra.
 - Cada conta começa com **1 aparelho autorizado**. Um terceiro pode ser solicitado pelo cliente e só recebe internet após aprovação do administrador; o teto é **3**.
-- O portal mantém um identificador persistente no navegador para reconhecer o cadastro, mas o MAC continua sendo observado pelo MikroTik e usado para aplicar a liberação/bloqueio na rede.
+- O portal pode guardar um identificador do navegador para facilitar o cadastro, mas ele não concede autorização: cada MAC novo é tratado como um aparelho novo e precisa caber no limite ou aguardar aprovação. O MAC observado pelo MikroTik é a identidade usada para liberar/bloquear o acesso.
 - Paga **R$ 15,00 por 30 dias** (editável no painel) via **Pix Mercado Pago**.
 - O acesso só é liberado quando **o servidor confirma** o pagamento na API do Mercado Pago (valor, referência e moeda conferidos). Não usa webhook: o roteador é quem consulta, então CGNAT não atrapalha.
 - Painel admin (só pela rede interna): ver clientes e aparelhos, **ver dispositivos conectados em tempo real** (usuário, MAC, IP, nome anunciado pelo aparelho, tempo conectado e situação do pagamento), **bloquear/liberar**, remover aparelho, dar dias de cortesia, cortar acesso, trocar senha de cliente, **trocar forma de pagamento / token / preço**, ver pagamentos, baixar backup.
@@ -66,7 +66,7 @@ conferidas no provedor que as criou, mesmo se você trocar depois.
 ## Limites conhecidos (leia)
 
 - **HTTPS opcional e paralelo.** Por padrão, o portal continua em HTTP na porta 8080. Quando `TLS_CERT_FILE` e `TLS_KEY_FILE` são configurados juntos, o mesmo aplicativo também atende HTTPS na porta 8443; a porta HTTP não é removida nem redirecionada automaticamente. Cookies de sessão recebem `Secure` somente nas conexões HTTPS. Para usar HTTPS, o certificado precisa corresponder ao nome DNS acessado e a autoridade certificadora local precisa ser confiada nos aparelhos. Não habilite o redirecionamento do Hotspot antes de testar o HTTPS. Enquanto o HTTP permanecer acessível, ele não protege senhas em trânsito; use-o apenas como compatibilidade durante a migração.
-- **Identificação do aparelho:** o navegador usa um identificador persistente para associar o cadastro mesmo se o MAC observado mudar. O MAC continua necessário para as regras do RouterOS; se o cliente limpar os dados do navegador ou trocar de aparelho/navegador, poderá ser necessário solicitar autorização novamente. MAC pode ser clonado por quem souber.
+- **Identificação do aparelho:** o identificador do navegador não substitui o MAC e não transfere autorização. Se o MAC mudar (inclusive por MAC privado/aleatório), o novo MAC precisa ser cadastrado e aprovado conforme o limite. Isso evita que um identificador enviado pelo próprio cliente seja usado para clonar a autorização. MAC pode ser clonado por quem souber.
 - A tela de conectados usa as sessões ativas do Hotspot. O nome do aparelho só aparece quando o cliente o anuncia na concessão DHCP; caso contrário, será mostrado "Nome não informado pelo aparelho".
 - **Estorno/chargeback** depois de aprovado **não** é detectado: confira no painel do Mercado Pago e corte o acesso no painel.
 - **Sem recuperação automática de senha** (e-mail/SMS): o admin troca a senha pelo painel.
