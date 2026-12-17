@@ -304,3 +304,46 @@ type activeSessionRouter struct {
 func (r *activeSessionRouter) ListActiveDevices() ([]ActiveDevice, error) {
 	return r.active, nil
 }
+
+
+// TestAdminDeleteAccountRemovesCustomerAccessButPreservesFinancialHistory verifies safe account deletion.
+func TestAdminDeleteAccountRemovesCustomerAccessButPreservesFinancialHistory(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	mac := "AA:BB:CC:00:00:01"
+	st.S.Accounts["cliente"] = &Account{Username:"cliente", DeviceLimit:1, Expiry:time.Now().Add(24*time.Hour), Devices:[]Device{{MAC:mac, Status:"approved"}}}
+	st.S.Payments["pending-ref"] = &Payment{Ref:"pending-ref", Username:"cliente", Status:"pending"}
+	st.S.Payments["paid-ref"] = &Payment{Ref:"paid-ref", Username:"cliente", Status:"approved"}
+	st.S.Windows[mac] = time.Now().Add(10*time.Minute)
+	st.S.LastWindow[mac] = time.Now().Add(time.Hour)
+	st.S.DailyCourtesy["cliente|2026-12-17"] = CourtesyRecord{Username:"cliente", Date:"2026-12-17", MAC:mac}
+	router := NewMockRouter()
+	if err := router.AddBinding(mac, "ernestonet:cliente"); err != nil { t.Fatal(err) }
+	a := &App{st:st, rt:router}
+	body := `{"username":"cliente"}`
+	req := httptest.NewRequest("POST", "/admin/api/account/delete", strings.NewReader(body))
+	req.Header.Set("X-Requested-With", "fetch")
+	rec := httptest.NewRecorder()
+	a.adminDeleteAccount(rec, req)
+	if rec.Code != 200 { t.Fatalf("delete status=%d body=%s", rec.Code, rec.Body.String()) }
+	if _, ok := st.S.Accounts["cliente"]; ok { t.Fatal("account still exists") }
+	if st.S.Payments["pending-ref"].Status != "cancelled" { t.Fatal("pending payment was not cancelled") }
+	if st.S.Payments["paid-ref"].Status != "approved" { t.Fatal("approved payment history was not preserved") }
+	if _, ok := st.S.Windows[mac]; ok { t.Fatal("courtesy window was not removed") }
+	if _, ok := st.S.LastWindow[mac]; ok { t.Fatal("last courtesy window was not removed") }
+	if len(st.S.DailyCourtesy) != 0 { t.Fatal("customer courtesy history was not removed") }
+	bindings, err := router.ListBindings()
+	if err != nil { t.Fatal(err) }
+	if len(bindings) != 0 { t.Fatalf("got %d remaining bindings, want 0", len(bindings)) }
+}
+
+func TestAdminDeleteAccountRejectsUnknownCustomer(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), 1500, 30)
+	if err != nil { t.Fatal(err) }
+	a := &App{st:st, rt:NewMockRouter()}
+	req := httptest.NewRequest("POST", "/admin/api/account/delete", strings.NewReader(`{"username":"inexistente"}`))
+	req.Header.Set("X-Requested-With", "fetch")
+	rec := httptest.NewRecorder()
+	a.adminDeleteAccount(rec, req)
+	if rec.Code != 404 { t.Fatalf("status=%d, want 404", rec.Code) }
+}
