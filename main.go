@@ -733,8 +733,10 @@ func (a *App) addDevice(u, mac string, meta ...string) error {
 	for i:=range acc.Devices {
 		d:=&acc.Devices[i]
 		if (id!="" && d.ID==id) || d.MAC==mac {
+			changed := d.MAC != mac || (name != "" && d.Name != name)
 			d.MAC=mac; if name!="" {d.Name=name}
-			if d.Status=="" {d.Status="approved"}
+			if d.Status=="" {d.Status="approved"; changed=true}
+			if !changed { a.st.mu.Unlock(); return nil }
 			err:=a.st.save(); a.st.mu.Unlock()
 			if err==nil {go a.reconcile()}; return err
 		}
