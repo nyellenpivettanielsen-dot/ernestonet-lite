@@ -1029,6 +1029,20 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	set := a.st.S.Settings
 	hasToken := set.Tokens[set.Provider] != ""
+	accountByMAC := make(map[string]*Account)
+	accountByUser := make(map[string]*Account)
+	latestPayment := make(map[string]*Payment)
+	for _, ac := range a.st.S.Accounts {
+		accountByUser[ac.Username] = ac
+		for _, d := range ac.Devices {
+			accountByMAC[d.MAC] = ac
+		}
+	}
+	for _, p := range a.st.S.Payments {
+		if old := latestPayment[p.Username]; old == nil || p.Created.After(old.Created) {
+			latestPayment[p.Username] = p
+		}
+	}
 	a.st.mu.Unlock()
 	sort.Slice(accs, func(i, j int) bool { return accs[i].Username < accs[j].Username })
 	sort.Slice(pays, func(i, j int) bool { return pays[i].Created.After(pays[j].Created) })
@@ -1040,12 +1054,55 @@ func (a *App) adminOverview(w http.ResponseWriter, r *http.Request) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+
+	connected := []map[string]any{}
+	activeDevices, activeErr := a.rt.ListActiveDevices()
+	if activeErr == nil {
+		for _, d := range activeDevices {
+			ac := accountByUser[d.Username]
+			if ac == nil {
+				ac = accountByMAC[d.MAC]
+			}
+			username, customerName := d.Username, "Não identificado"
+			paymentState, expiry := "Conta não vinculada", time.Time{}
+			if ac != nil {
+				username, customerName, expiry = ac.Username, ac.Name, ac.Expiry
+				switch {
+				case ac.Blocked:
+					paymentState = "Bloqueado"
+				case ac.Expiry.After(now):
+					paymentState = "Em dia"
+				case latestPayment[ac.Username] != nil && latestPayment[ac.Username].Status == "pending":
+					paymentState = "Pix pendente"
+				default:
+					paymentState = "Vencido"
+				}
+			}
+			hostName := d.HostName
+			if hostName == "" {
+				hostName = "Nome não informado pelo aparelho"
+			}
+			connected = append(connected, map[string]any{
+				"username": username, "name": customerName, "mac": d.MAC,
+				"ip": d.IP, "device_name": hostName, "uptime": d.Uptime,
+				"payment_status": paymentState, "expiry": expiry,
+			})
+		}
+	}
 	writeJSON(w, 200, map[string]any{
+		"connected_devices": connected, "connected_error": errorString(activeErr),
 		"accounts": accs, "payments": pays,
 		"settings": map[string]any{"provider": set.Provider, "has_token": hasToken, "price": set.PriceCents,
 			"days": set.PlanDays, "providers": names},
 		"max_devices": a.cfg.MaxDevices, "dev": a.dev,
 	})
+}
+
+func errorString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return "Não foi possível consultar as sessões do MikroTik: " + err.Error()
 }
 
 func (a *App) adminBlock(w http.ResponseWriter, r *http.Request) {
